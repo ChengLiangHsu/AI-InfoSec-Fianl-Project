@@ -3,7 +3,7 @@
 \usepackage{lmodern}
 \usepackage{microtype}
 \usepackage{graphicx,booktabs,array,tabularx}
-\usepackage{amsmath}
+\usepackage{amsmath,amssymb}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,positioning,shapes.geometric}
 \usepackage{algorithm}
@@ -59,12 +59,30 @@ Generic AI on images & No trial concept; weak on aerial detail & \cite{agrobench
 \subsection{Contributions}
 \textbf{Technical:} an open-source, locally deployable lightweight architecture (FastAPI + Pydantic AI + NodeODM + Canvas API) that needs no high-end GPU, and a safe protocol in which the LLM only calls deterministic tools (Rasterio, rasterstats), so numbers are never hallucinated. \textbf{Application:} turning subjective eye scoring into photo-backed, quantifiable, traceable data, lowering the barrier for trial stations to screen products with consumer RGB drones.
 
+\textbf{Organization.} Section~II reviews related work; Section~III presents the proposed scheme; Section~IV gives the simulation plan; Section~V concludes.
+
 \section{Related Work}
 \subsection{AI Technology}
 AgroBench \cite{agrobench} and AgroMind \cite{agromind} show that general multimodal models suffer from viewpoint bias. AgriDoctor \cite{agridoctor} introduces tool-using agents but targets close-up single plants, with no plot-trial structure. For UAV weed work, Nasir et al. \cite{weedvlm} use grounding scores to suppress hallucination, which we adopt as a checking benchmark. Plot boundaries were traditionally drawn by hand; semi-automatic segmentation \cite{robb} reduces effort. VARI quantifies greenness and ExG separates vegetation from soil; multispectral indices such as NDRE are more sensitive but outside our low-cost RGB scope.
 
 \subsection{Domain Know-how}
 Fields are heterogeneous (fertility, micro-relief, moisture), so one plot is unreliable; standard trials use 3--4 replications and an untreated control \cite{eppo,umn}. The mean of replicates of the same ``pesticide + dose'' (treatment mean) represents efficacy; when replicates disagree, outliers should be investigated rather than deleted \cite{nist}, so we use a dual reading: replicate mean for the trend, raw per-plot values for tracing causes.
+
+\subsection{Judgement of Existing Methods (SWOT)}
+Table~\ref{tab:swot} contrasts the four method families, from old and simple to new and complex.
+
+\begin{table}[t]
+\caption{SWOT of existing method families}\label{tab:swot}
+\centering\scriptsize
+\begin{tabularx}{\columnwidth}{@{}>{\raggedright}p{1.5cm}XXXX@{}}
+\toprule
+Family & Strength & Weakness & Opportunity & Threat\\\midrule
+Visual scoring \cite{qu2023} & Cheap, expert judgment & Rater drift, not reproducible & Calibrate with imaging & Audit rejection\\
+UAV greenness \cite{duddu,yu2022} & Objective, fast & No trial design, moss/water noise & Add plots and controls & Misread index sign\\
+Plot segmentation \cite{robb} & Saves labelling time & Geometry only & Add agent and indices & Boundary errors\\
+Generic VLM/agent \cite{agrobench,agridoctor} & Flexible, conversational & Near-random on aerial weeds, hallucination & Tool grounding \cite{weedvlm} & Unverifiable claims\\\bottomrule
+\end{tabularx}
+\end{table}
 
 \subsection{Article Summary and Research Gap}
 Table~\ref{tab:summary} compares six key works.
@@ -120,6 +138,9 @@ Future & What would multispectral add? Red-edge sensitivity to early stress, at 
 \end{tabularx}
 \end{table}
 \section{Proposed Scheme}
+\subsection{Aim, Rationale and Key Points}
+\textbf{Aim.} Turn a UAV image plus trial design into objective, traceable plot-level comparisons. \textbf{Rationale.} Combining human-checked geometry, a reason-giving agent, and deterministic tools keeps flexibility without hallucinated numbers. \textbf{Paradigm shift.} From ``an LLM reads the picture and opines'' to ``an LLM only chooses tools; code computes; humans confirm.'' \textbf{Key points.} (K1) human-in-the-loop grid, (K2) confirmation gate, (K3) replicate means with raw values retained, (K4) bidirectional provenance. Evaluation follows in Section~IV.
+
 \subsection{System Architecture}
 The system has four layers: the \emph{interface layer} (Vue.js + Canvas, FastAPI); the \emph{AI coordination layer} (Pydantic AI recommends indices; the user may edit and must confirm); the \emph{deterministic computation layer} (NodeODM stitching; NumPy, Rasterio, rasterstats for grids, indices, zonal statistics); and the \emph{storage layer} (SQLite for plots, treatments, results; images as files). Fig.~\ref{fig:arch} shows seven modules.
 
@@ -231,6 +252,12 @@ where $r,g,b$ are chromatic coordinates (each channel divided by $R+G+B$) \cite{
 s_t=\sqrt{\tfrac{1}{|\mathcal{R}_t|-1}\sum_{p\in\mathcal{R}_t}(F[p]-\bar F_t)^2}.
 \end{equation}
 The sign of $\Delta_t$ is read together with the purpose: positive is favorable for a fungicide (protected leaves), whereas negative is favorable for a herbicide (dying weeds). The spread $s_t$ is reported next to $\bar F_t$, and plots are never dropped automatically. These are descriptive comparisons; formal efficacy percentages and significance tests are left to later versions.
+\subsection{Worked Example}
+Purely illustrative numbers (not measured data): a fungicide trial with three VARI plot values $0.42, 0.38, 0.46$ for one dose and a control mean $\bar F_c=0.30$. Then $\bar F_t=0.42$, $s_t=0.04$ and $\Delta_t=+0.12$; as leaf protection is the goal, the agent explains that a positive $\Delta_t$ is favorable. For a herbicide trial the same numbers would instead signal surviving weeds.
+
+\subsection{Property of Replicate Means}
+\textbf{Claim.} If plot values are $F[p]=\mu_t+\epsilon_p$ with independent noise of variance $\sigma^2$, then $\mathbb{E}[\bar F_t]=\mu_t$ and $\mathrm{Var}(\bar F_t)=\sigma^2/n$ for $n$ replicates. \emph{Proof.} Linearity gives $\mathbb{E}[\bar F_t]=\frac1n\sum\mu_t=\mu_t$; independence gives $\mathrm{Var}(\bar F_t)=\frac1{n^2}\sum\sigma^2=\sigma^2/n$. Hence $n=3$ cuts the standard deviation by $1/\sqrt3\approx0.58$. Independence is an assumption that randomized layout \cite{eppo} aims to approximate; spatial correlation would weaken the gain, which our evaluation will check.
+
 \subsection{Technical Feasibility}
 NodeODM yields orthomosaics from existing images; Canvas and linear spacing give the grid; Pydantic AI can call index-lookup tools with fixed formulas and sources; VARI \cite{gitelson}, ExG and rasterstats supply the computation; SQLite plus a shared result set keeps canvas and table consistent. To validate: stitching success rate and time, plot-value correctness against manual checks, and confirmation-flow behavior.
 
@@ -258,10 +285,14 @@ Because an LLM sits in the loop, we limit what it can do. It can only call a fix
 
 \textbf{Metrics.} Time (s) for grid layout and treatment application; replicate-mean suppression of micro-environment variance (spread across replicates); and \emph{traceability rate}, the share of values that jump to the original pixels from both canvas and table.
 
+\textbf{Parameters to tune.} Grid rows/columns, number of replicates (3 vs.\ 4), vegetation mask threshold, and index choice (VARI vs.\ ExG). We will sweep them on a validation subset and report sensitivity of $\Delta_t$ and $s_t$.
+
+\textbf{Verification.} Effectiveness is judged by whether the pipeline beats B1 and B2 on all three metrics over repeated runs; results will be reported only after experiments are done.
+
 \textbf{Expected outcomes.} Since this is a proposal, no measured results exist; our hypotheses are: (H1) plot preparation falls from hours to minutes; (H2) 3-replicate treatment means filter soil and micro-relief noise so treatment-versus-control differences become clearer; (H3) deterministic computation gives 100\% reproducibility and auditability. Threats: RGB saturation at high canopy cover and delayed visible symptoms \cite{gitelson,xia}; the scope of tasks images can replace remains to be verified.
 
 \section{Conclusion}
-We proposed a UAV field-trial evaluation agent that converts eye-based scoring into photo-backed, objective, traceable data by combining a human-in-the-loop grid, agent-recommended RGB indices with stated reasons, and replicate-mean control comparison. Key lessons: let the LLM coordinate but let deterministic tools compute; keep every outlier visible; make every number traceable. Future work: AI summaries and report export, multispectral extension, manual-survey integration, and formal efficacy percentages after validation. Some references are provisional and DOIs must be verified before submission.
+\textbf{What we proposed.} A UAV field-trial evaluation agent that converts eye-based scoring into photo-backed, objective, traceable data by combining a human-in-the-loop grid, agent-recommended RGB indices with stated reasons, and replicate-mean control comparison. \textbf{eXcel.} It excels over generic VLMs and manual scoring in reproducibility and traceability (to be verified experimentally). \textbf{Yields.} Key lessons: let the LLM coordinate but let deterministic tools compute; keep every outlier visible; make every number traceable. \textbf{Zen.} Future work: AI summaries and report export, multispectral extension, manual-survey integration, and formal efficacy percentages after validation. Some references are provisional and DOIs must be verified before submission.
 
 \begin{thebibliography}{99}\footnotesize
 \bibitem{asdc} ASDC \& AFBF, ``Spray-drone acres treated in the U.S. 2024--2025,'' 2025.
