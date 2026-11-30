@@ -1,0 +1,289 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx,booktabs,array,tabularx}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{A Domain AI Agent for Objective, Traceable UAV-Based\\Field-Trial Evaluation of Crop-Protection Products}
+
+\author{\IEEEauthorblockN{Cheng-Liang Hsu}
+\IEEEauthorblockA{AI Information Security Final Project (Proposal)}}
+
+\maketitle
+
+\begin{abstract}
+UAV spraying and imaging have spread quickly: treated area in the U.S. grew about 60\% to 16.4 million acres in 2025 \cite{asdc}, producing huge volumes of high-resolution field images. Meanwhile, agricultural AI such as AgriDoctor \cite{agridoctor} can already read crop images. However, field trials of fertilizers, seeds and crop-protection products still rely on human visual scoring, which varies with rater fatigue and preference \cite{qu2023}; UAV studies mostly compute plain greenness indices without trial design or controls \cite{duddu,robb}; and generic AI lacks trial-design knowledge \cite{agrobench}. We propose a \emph{UAV Field-Trial Evaluation Agent}: a domain AI agent that reads RGB orthomosaics and combines trial rules to compare treatments objectively. An LLM agent orchestrates three functions: (i) human-in-the-loop plot-grid layout, (ii) RGB vegetation-index computation (VARI, ExG), and (iii) treatment-mean versus untreated-control (CK/UTC) comparison shown as a colored canvas and a traceable table. We plan to evaluate on real RGB UAV imagery (GSD $<$ 1 cm/px, 3 replications, EPPO PP 1/152) against manual scoring and whole-field averaging, using plot-preparation time, replicate variance, and traceability rate. We expect plot preparation to drop from hours to minutes and results to be fully reproducible. No experimental results are reported yet.
+\end{abstract}
+
+\begin{IEEEkeywords}
+UAV remote sensing, domain AI agent, field trials, vegetation index, human-in-the-loop, traceability
+\end{IEEEkeywords}
+
+\section{Introduction}
+\subsection{Background and Motivation}
+Before a new crop-protection product can be marketed in Taiwan, it must pass field efficacy trials following the TACTRI guidelines \cite{tactri}. Today these trials depend on surveyors scoring plots by eye. Recent benchmarks show that general-purpose multimodal models perform close to random when identifying small weeds in field images \cite{agrobench}, so a dedicated, domain-aware agent is required. Target users are R\&D staff of agrochemical companies, trial stations, and reviewers.
+
+\subsection{Problem Statement}
+Given a high-resolution UAV image and trial-design data, how can we obtain objective per-plot indicator comparisons? This splits into three sub-problems: \textbf{P1} define plot geometry accurately and separate bare soil/noise; \textbf{P2} make the AI understand trial design (replicates, controls) and recommend suitable indices; \textbf{P3} guarantee that every number maps back to an image region and coordinates.
+
+\subsection{Existing Limitations}
+Table~\ref{tab:limits} summarizes current practice.
+
+\begin{table}[t]
+\caption{Existing approaches and their limitations}\label{tab:limits}
+\centering\small
+\begin{tabularx}{\columnwidth}{@{}lXr@{}}
+\toprule
+Approach & Limitation & Ref.\\\midrule
+Manual visual scoring & Rater fatigue/strictness; hard to reproduce & \cite{qu2023}\\
+Plain UAV greenness & Disturbed by moss/water; not tied to trial design & \cite{yu2022}\\
+Generic AI on images & No trial concept; weak on aerial detail & \cite{agrobench,agroomni}\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Innovation}
+\begin{enumerate}
+\item \textbf{Human-in-the-loop grid layout}: boundary box, row/column generation, canvas fine-tuning, and click-to-assign treatments combine annotation efficiency with exact geometry.
+\item \textbf{Domain-aware agent with stated reasons}: a Pydantic~AI agent recommends VARI \cite{gitelson} or ExG and explains the physical reason; computation starts only after explicit user confirmation.
+\item \textbf{Standard replication and bidirectional provenance}: EPPO PP~1/152 \cite{eppo} 3-replicate treatment means; clicking the canvas or the table jumps to the original plot.
+\end{enumerate}
+
+\subsection{Contributions}
+\textbf{Technical:} an open-source, locally deployable lightweight architecture (FastAPI + Pydantic AI + NodeODM + Canvas API) that needs no high-end GPU, and a safe protocol in which the LLM only calls deterministic tools (Rasterio, rasterstats), so numbers are never hallucinated. \textbf{Application:} turning subjective eye scoring into photo-backed, quantifiable, traceable data, lowering the barrier for trial stations to screen products with consumer RGB drones.
+
+\section{Related Work}
+\subsection{AI Technology}
+AgroBench \cite{agrobench} and AgroMind \cite{agromind} show that general multimodal models suffer from viewpoint bias. AgriDoctor \cite{agridoctor} introduces tool-using agents but targets close-up single plants, with no plot-trial structure. For UAV weed work, Nasir et al. \cite{weedvlm} use grounding scores to suppress hallucination, which we adopt as a checking benchmark. Plot boundaries were traditionally drawn by hand; semi-automatic segmentation \cite{robb} reduces effort. VARI quantifies greenness and ExG separates vegetation from soil; multispectral indices such as NDRE are more sensitive but outside our low-cost RGB scope.
+
+\subsection{Domain Know-how}
+Fields are heterogeneous (fertility, micro-relief, moisture), so one plot is unreliable; standard trials use 3--4 replications and an untreated control \cite{eppo,umn}. The mean of replicates of the same ``pesticide + dose'' (treatment mean) represents efficacy; when replicates disagree, outliers should be investigated rather than deleted \cite{nist}, so we use a dual reading: replicate mean for the trend, raw per-plot values for tracing causes.
+
+\subsection{Article Summary and Research Gap}
+Table~\ref{tab:summary} compares six key works.
+
+\begin{table*}[t]
+\caption{Article summary table}\label{tab:summary}
+\centering\scriptsize
+\begin{tabularx}{\textwidth}{@{}c c >{\raggedright}p{2.6cm} >{\raggedright}p{2.5cm} >{\raggedright}p{2.8cm} >{\raggedright}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+Ref. & Year & Problem & AI method & Domain knowledge / dataset & Findings & Limitation\\\midrule
+\cite{agrobench} & 2025 & Generic VLM understanding of agriculture & VLM benchmark & Weed/crop morphology; AgroBench & Near-random on small aerial weeds & Static benchmark; no trial analysis\\
+\cite{agridoctor} & 2025 & Crop disease Q\&A and diagnosis & Multimodal agent + tools & Plant pathology; disease image/QA set & Agent raises single-plant diagnosis quality & Close-ups only; no plot grid or efficacy formula\\
+\cite{weedvlm} & 2025 & Zero-shot UAV weed detection & VLM + grounding & Weed spectra/spatial layout; UAV images & Grounding curbs hallucination & Single weeds; no replicates/control\\
+\cite{qu2023} & 2023 & Subjectivity of visual ratings & Latent scale model & Rater bias; NTEP turf ratings & Systematic inter-rater error persists & Models history only; no objective imaging\\
+\cite{eppo} & 2019 & Standard efficacy-trial design & ANOVA, treatment mean & EPPO PP 1/152, RCBD, UTC; Bayer trials & $\geq$3 replications is the minimum standard & Manual records; no image--number traceability\\
+\cite{robb} & 2020 & Costly manual plot labelling & Semi-automatic plot segmentation & Plot layout geometry; UAS orthomosaics & Auto grid + manual tuning balances speed/accuracy & Geometry only; no agent or index comparison\\\bottomrule
+\end{tabularx}
+\end{table*}
+
+\textbf{Research gap:} no existing domain agent integrates high-resolution UAV orthomosaics, interactive plot-grid configuration, agent-recommended indices with reasons, and bidirectionally traceable image-index comparison. Our project fills it.
+
+\section{Deep Research Insights}
+\textbf{Five mindsets.} (1) \emph{Understand the index first}: high VARI is good in a fungicide trial but means surviving weeds in a herbicide trial \cite{gitelson}. (2) \emph{Check inputs first}: poor overlap or coarse GSD breaks stitching \cite{odm}, so users confirm GSD $<$ 1~cm/px. (3) \emph{Keep differences, find causes}: outliers are clues \cite{nist}. (4) \emph{Compare by trial layout}: replicate means versus control \cite{eppo,umn}. (5) \emph{Results must be traceable}, following FAIR provenance \cite{fair}.
+
+\textbf{Three controversies.} \emph{Can images replace manual surveys?} UAV scoring was more precise for herbicide tolerance \cite{duddu}, yet early sugar-beet spots need close inspection \cite{jay}; we compare indices first and keep human judgment. \emph{RGB or multispectral?} Similar for soybean classification \cite{betitame} but multispectral helps resistant-weed work \cite{xia}; version~1 uses RGB only. \emph{Plot level or crop/weed separation?} Whole-plot indices suit canopy response \cite{duddu}, while weed maps need separation \cite{pena}; we mask the background and defer heavy segmentation.
+
+
+\begin{table}[t]
+\caption{Selected deep-understanding questions}\label{tab:q}
+\centering\scriptsize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+Aspect & Question and one-line answer\\\midrule
+Why & Why does VARI saturate at high canopy cover? Chlorophyll absorbs red/blue strongly, so closed canopies change little in reflectance \cite{gitelson}.\\
+Comparison & What limits RGB versus near-infrared for early infection? Cell damage shows first in NIR; visible change lags \cite{xia,duddu}.\\
+What-if & Why might ExG rise after a herbicide? Wilted weeds expose green crop or secondary weeds underneath \cite{pena}.\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[t]
+\caption{Further deep-understanding questions}\label{tab:q2}
+\centering\scriptsize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+Aspect & Question and one-line answer\\\midrule
+Limits & When is one replicate misleading? Micro-relief, moisture or spray-edge effects can bias a single plot; replicates average them out \cite{eppo,umn}.\\
+Trade-off & Why not auto-remove outliers? They may be real resistance or spray misses; removal hides the cause \cite{nist}.\\
+Evidence & Why must every number link to pixels? Provenance lets reviewers re-check the evidence behind any score \cite{fair}.\\
+Input & Why confirm GSD before analysis? Coarse pixels mix crop, weed and soil, so indices lose meaning \cite{odm}.\\
+Agent & Why can the LLM not compute indices itself? Language models may hallucinate arithmetic; deterministic tools are exact and repeatable \cite{weedvlm}.\\
+Scope & Why RGB only in version 1? Consumer drones are cheap and common, and RGB suits several tasks \cite{betitame}.\\
+Future & What would multispectral add? Red-edge sensitivity to early stress, at higher cost \cite{xia}.\\\bottomrule
+\end{tabularx}
+\end{table}
+\section{Proposed Scheme}
+\subsection{System Architecture}
+The system has four layers: the \emph{interface layer} (Vue.js + Canvas, FastAPI); the \emph{AI coordination layer} (Pydantic AI recommends indices; the user may edit and must confirm); the \emph{deterministic computation layer} (NodeODM stitching; NumPy, Rasterio, rasterstats for grids, indices, zonal statistics); and the \emph{storage layer} (SQLite for plots, treatments, results; images as files). Fig.~\ref{fig:arch} shows seven modules.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[node distance=3mm and 4mm,
+ box/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum width=2.1cm,minimum height=0.8cm,fill=gray!8},
+ dec/.style={draw,diamond,aspect=2.2,align=center,font=\scriptsize,inner sep=0pt,fill=yellow!15},
+ >={Stealth[length=2mm]}]
+\node[box] (ui) {1. Interface\\upload/grid/confirm};
+\node[box,right=of ui] (odm) {2. Stitching\\NodeODM};
+\node[box,right=of odm] (grid) {3. Plots \& treatments\\grid, dose, CK/UTC};
+\node[box,below=of grid] (ai) {4. AI index\\recommendation};
+\node[dec,left=of ai] (cf) {Confirmed?};
+\node[box,left=of cf] (an) {5. Index compute\\\& comparison};
+\node[box,below=of an] (st) {6. Storage\\SQLite/files};
+\node[box,right=of st] (vw) {7. Results view\\canvas + table};
+\draw[->] (ui)--(odm); \draw[->] (odm)--(grid); \draw[->] (grid)--(ai);
+\draw[->] (ai)--(cf); \draw[->] (cf)--node[above,font=\tiny]{yes}(an);
+\draw[->] (cf.north) -- ++(0,0.45) -| node[pos=.25,above,font=\tiny]{edit/wait}(ui.south);
+\draw[->] (an)--(st); \draw[->] (an.east)--++(0.2,0)|-(vw.west) ;
+\draw[->] (st)--(vw);
+\end{tikzpicture}}
+\caption{Architecture and flow. The AI only recommends; analysis starts after explicit confirmation.}\label{fig:arch}
+\end{figure}
+
+
+\begin{table}[t]
+\caption{Module responsibilities (version 1)}\label{tab:mod}
+\centering\scriptsize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+Module & Responsibility\\\midrule
+1 Interface & Receive RGB photos; grid setup, treatment application, index confirmation\\
+2 Stitching & Hand photos to NodeODM, obtain the orthomosaic\\
+3 Plots \& treatments & Generate grid from field range and rows/columns; click to apply pesticide+dose or CK/UTC\\
+4 AI recommendation & Suggest RGB indices (VARI, ExG) for the chosen purpose, with reasons; user edits and confirms\\
+5 Compute \& compare & Per-plot index, treatment mean per ``pesticide+dose'', difference versus control\\
+6 Storage & Keep grid, treatments, confirmed indices, results and value provenance\\
+7 Results view & Color-coded canvas and numeric comparison table from the same result set\\\bottomrule
+\end{tabularx}
+\end{table}
+\subsection{Operating Rules and Flowchart}
+Input: multiple RGB images (JPG/PNG/JPEG), GSD $<$ 1~cm/px confirmed by the user. The flow is: (1) stitch images (on failure show error and keep retry); (2) draw field boundary, enter rows/columns, fine-tune and confirm grid; (3) choose pesticide+dose or CK/UTC and click plots to apply (blank means ``not set'', never silently control); (4) pick the evaluation purpose, the agent recommends RGB indices with reasons, the user edits and confirms; (5) validate data, compute per plot, aggregate treatment means, and difference versus control; (6) store and display. Missing data triggers a request for correction instead of fabricated values. The canvas and table share one result set with plot ID, treatment and index name for cross-checking.
+
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[node distance=3.5mm,
+ b/.style={draw,rounded corners=2pt,align=center,font=\scriptsize,minimum width=2.6cm,fill=gray!8},
+ d/.style={draw,diamond,aspect=2.5,align=center,font=\scriptsize,inner sep=1pt,fill=yellow!15},
+ >={Stealth[length=2mm]}]
+\node[b] (in) {Input: RGB photos (GSD $<$ 1 cm/px)};
+\node[b,below=of in] (s1) {1. Stitch orthomosaic};
+\node[d,below=of s1] (ok) {Stitched?};
+\node[b,right=12mm of ok] (err) {Show error, allow retry};
+\node[b,below=of ok] (s2) {2. Draw boundary, set rows/cols,\\fine-tune and confirm grid};
+\node[b,below=of s2] (as) {Apply pesticide+dose or CK/UTC by click};
+\node[b,below=of as] (s3) {3. Agent recommends indices + reasons};
+\node[d,below=of s3] (cf) {User confirms?};
+\node[b,below=of cf] (s4) {4. Per-plot index $\rightarrow$ treatment means\\$\rightarrow$ difference vs. control};
+\node[b,below=of s4] (s5) {5. Save; canvas overlay + table};
+\draw[->] (in)--(s1); \draw[->] (s1)--(ok);
+\draw[->] (ok)--node[above,font=\tiny]{no}(err); \draw[->] (ok)--node[right,font=\tiny]{yes}(s2);
+\draw[->] (s2)--(as); \draw[->] (as)--(s3); \draw[->] (s3)--(cf);
+\draw[->] (cf)--node[right,font=\tiny]{yes}(s4);
+\draw[->] (cf.west)--++(-1.3,0)|-node[pos=.25,left,font=\tiny]{edit/wait}(s3.west);
+\draw[->] (s4)--(s5);
+\end{tikzpicture}}
+\caption{Flowchart: the confirmation gate precedes any analysis.}\label{fig:flow}
+\end{figure}
+\subsection{Pseudocode}
+\begin{algorithm}[t]
+\caption{RGB plot-index comparison}\label{alg:main}
+\footnotesize
+\begin{algorithmic}[1]
+\Require $H$ images, $B$ field boundary, $G$ rows/cols, $T$ treatments, UTC control, $S$ evaluation purpose
+\Ensure $V$ colored overlay, $C$ comparison tables
+\State $I \gets$ \Call{StitchOrthophoto}{$H$}
+\State $P \gets$ \Call{AdjustAndConfirm}{$I$, RegularGrid$(B,G)$}
+\State $D \gets$ \Call{AssignTreatmentsByClicks}{$P,T,\mathrm{UTC}$}
+\State $A \gets$ \Call{AgentRecommend}{$S$, SupportedIndices}
+\State $J \gets$ \Call{WaitUserConfirm}{$A$}
+\State \Call{Validate}{$I,P,D,J$}
+\ForAll{plot $p \in P$}
+  \State $F[p] \gets$ \Call{ZonalMetric}{MaskedROI$(I,p)$, $J$}
+\EndFor
+\State $C_t \gets$ \Call{TreatmentMeans}{$F,D$}
+\State $C_d \gets$ \Call{DiffVsControl}{$C_t$, UTC}
+\State \Call{Persist}{$P,D,J,F,C_t,C_d$}
+\State $V \gets$ \Call{RenderOverlay}{$P,F,J$}
+\State \Return $V, C_t, C_d$
+\end{algorithmic}
+\end{algorithm}
+Lines 1--3: stitching, grid, treatment assignment. Lines 4--6: agent recommendation, user confirmation, validation. Lines 7--9: vegetation pixels (bare soil masked) yield zonal statistics per plot. Lines 10--14: replicate means, control differences, SQLite persistence, and the overlay with traceable table.
+
+
+\subsection{Index and Comparison Formulas}
+With normalized red, green and blue digital numbers $R,G,B$ of a vegetation pixel, we use
+\begin{equation}
+\mathrm{VARI}=\frac{G-R}{G+R-B},\qquad \mathrm{ExG}=2g-r-b,
+\end{equation}
+where $r,g,b$ are chromatic coordinates (each channel divided by $R+G+B$) \cite{gitelson}. For plot $p$, let $F[p]$ be the mean index over its valid pixels. For treatment $t$ with replicate plots $\mathcal{R}_t$ and the control $c$,
+\begin{equation}
+\bar F_t=\frac{1}{|\mathcal{R}_t|}\sum_{p\in\mathcal{R}_t}F[p],\qquad
+\Delta_t=\bar F_t-\bar F_c,\qquad
+s_t=\sqrt{\tfrac{1}{|\mathcal{R}_t|-1}\sum_{p\in\mathcal{R}_t}(F[p]-\bar F_t)^2}.
+\end{equation}
+The sign of $\Delta_t$ is read together with the purpose: positive is favorable for a fungicide (protected leaves), whereas negative is favorable for a herbicide (dying weeds). The spread $s_t$ is reported next to $\bar F_t$, and plots are never dropped automatically. These are descriptive comparisons; formal efficacy percentages and significance tests are left to later versions.
+\subsection{Technical Feasibility}
+NodeODM yields orthomosaics from existing images; Canvas and linear spacing give the grid; Pydantic AI can call index-lookup tools with fixed formulas and sources; VARI \cite{gitelson}, ExG and rasterstats supply the computation; SQLite plus a shared result set keeps canvas and table consistent. To validate: stitching success rate and time, plot-value correctness against manual checks, and confirmation-flow behavior.
+
+
+\begin{table}[t]
+\caption{Feasibility and items to verify}\label{tab:feas}
+\centering\scriptsize
+\begin{tabularx}{\columnwidth}{@{}lXX@{}}
+\toprule
+Item & Basis & To verify\\\midrule
+Stitching & NodeODM orthomosaics from existing photos & GPS, success rate, run time\\
+Grid \& clicks & Canvas API, linear spacing & Fine-tuning, treatment/CK/blank states\\
+Agent advice & Pydantic AI tools with fixed formulas and sources & Computable advice, sourced reasons, confirm flow\\
+Index \& compare & VARI, ExG, rasterstats & Plot values, valid pixels, control difference, run time\\
+Storage \& view & SQLite, one shared result set & Plot IDs, groups, legend and table agree\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Safeguards by Design}
+Because an LLM sits in the loop, we limit what it can do. It can only call a fixed allow-list of read-only tools (index lookup); all arithmetic runs in deterministic code, so a persuasive but wrong answer cannot change a number. The explicit confirmation gate stops accidental or manipulated runs, and untrusted text (such as user notes) is never executed as an instruction. Raw per-plot values are never auto-deleted, every result stores plot coordinates, crop range and algorithm version for audit, and the system runs locally so trial photos need not leave the organization.
+\section{Simulation and Evaluation Plan}
+\textbf{Data.} Real RGB UAV images with GPS and GSD $<$ 1~cm/px, covering ``pesticide + dose'' treatments and an untreated control, laid out with three replicate plots following EPPO PP~1/152 \cite{eppo}.
+
+\textbf{Baselines.} (B1) traditional visual survey, modeled with the subjective-error model of Qu et al. \cite{qu2023}; (B2) whole-field coarse averaging without plots or replicate means.
+
+\textbf{Metrics.} Time (s) for grid layout and treatment application; replicate-mean suppression of micro-environment variance (spread across replicates); and \emph{traceability rate}, the share of values that jump to the original pixels from both canvas and table.
+
+\textbf{Expected outcomes.} Since this is a proposal, no measured results exist; our hypotheses are: (H1) plot preparation falls from hours to minutes; (H2) 3-replicate treatment means filter soil and micro-relief noise so treatment-versus-control differences become clearer; (H3) deterministic computation gives 100\% reproducibility and auditability. Threats: RGB saturation at high canopy cover and delayed visible symptoms \cite{gitelson,xia}; the scope of tasks images can replace remains to be verified.
+
+\section{Conclusion}
+We proposed a UAV field-trial evaluation agent that converts eye-based scoring into photo-backed, objective, traceable data by combining a human-in-the-loop grid, agent-recommended RGB indices with stated reasons, and replicate-mean control comparison. Key lessons: let the LLM coordinate but let deterministic tools compute; keep every outlier visible; make every number traceable. Future work: AI summaries and report export, multispectral extension, manual-survey integration, and formal efficacy percentages after validation. Some references are provisional and DOIs must be verified before submission.
+
+\begin{thebibliography}{99}\footnotesize
+\bibitem{asdc} ASDC \& AFBF, ``Spray-drone acres treated in the U.S. 2024--2025,'' 2025.
+\bibitem{agrobench} R. Shinoda et al., ``AgroBench: Vision-language model benchmark in agriculture,'' in \emph{Proc. ICCV}, 2025, pp. 7634--7644.
+\bibitem{agridoctor} M. Zhang et al., ``AgriDoctor: A multimodal intelligent assistant for agriculture,'' arXiv:2509.17044, 2025.
+\bibitem{weedvlm} M. F. Nasir et al., ``Vision-language models for zero-shot weed detection and visual reasoning in UAV-based precision agriculture,'' \emph{Front. Plant Sci.}, vol. 16, 1735096, 2025.
+\bibitem{agromind} Q. Li et al., ``Can large multimodal models understand agricultural scenes? Benchmarking with AgroMind,'' arXiv:2505.12207, 2025.
+\bibitem{agroomni} J. Zhang et al., ``AgroOmni: A large-scale multi-view agricultural dataset for cross-scale multimodal reasoning,'' arXiv:2603.14342, 2026.
+\bibitem{gitelson} A. A. Gitelson et al., ``Novel algorithms for remote estimation of vegetation fraction,'' \emph{Remote Sens. Environ.}, vol. 80, no. 1, pp. 76--87, 2002.
+\bibitem{fair} M. D. Wilkinson et al., ``The FAIR guiding principles for scientific data management and stewardship,'' \emph{Sci. Data}, vol. 3, 160018, 2016.
+\bibitem{xia} F. Xia et al., ``Identification and comprehensive evaluation of resistant weeds using UAV-based multispectral imagery,'' \emph{Front. Plant Sci.}, vol. 13, 938604, 2022.
+\bibitem{pena} J. M. Pe\~na et al., ``Weed mapping in early-season maize fields using object-based analysis of UAV images,'' \emph{PLoS ONE}, vol. 8, no. 10, e77151, 2013.
+\bibitem{jay} S. Jay et al., ``Scoring Cercospora leaf spot on sugar beet: Comparison of UGV and UAV phenotyping systems,'' \emph{Plant Phenomics}, 9452123, 2020.
+\bibitem{qu2023} Y. Qu et al., ``A latent scale model to minimize subjectivity in the analysis of visual rating data for the NTEP,'' \emph{Front. Plant Sci.}, vol. 14, 1135918, 2023.
+\bibitem{duddu} H. S. Duddu et al., ``High-throughput UAV image-based method is more precise than manual rating of herbicide tolerance,'' \emph{Plant Phenomics}, 6036453, 2019.
+\bibitem{betitame} K. Betitame et al., ``Comparing the efficiency of RGB and multispectral sensors for weed identification in soybean using UAV,'' USDA ARS Pub. 418513, 2025.
+\bibitem{eppo} EPPO, ``PP 1/152(4) Design and analysis of efficacy evaluation trials,'' \url{https://pp1.eppo.int/standards/pp1-152-4}.
+\bibitem{yu2022} F. Yu et al., ``Research on weed identification method in rice fields based on UAV remote sensing,'' \emph{Front. Plant Sci.}, vol. 13, 1042735, 2022.
+\bibitem{nist} NIST/SEMATECH, ``e-Handbook of Statistical Methods: Treating outliers,'' 2023.
+\bibitem{robb} C. Robb et al., ``Semi-automated field plot segmentation from UAS imagery for experimental agriculture,'' \emph{Front. Plant Sci.}, vol. 11, 591886, 2020.
+\bibitem{odm} OpenDroneMap, ``Flight planning, overlap and camera guidelines,'' 2024.
+\bibitem{umn} Univ. of Minnesota Extension, ``How to do research on your farm: Replications, controls, and layout,'' 2022.
+\bibitem{tactri} TACTRI, ``Guidelines for field efficacy trials of plant-protection agents,'' 2024.
+\end{thebibliography}
+\end{document}
