@@ -80,6 +80,7 @@ export interface TreatmentGroupStatistics extends AggregatedStatisticsEntry {
 }
 
 export interface PlotsStatisticsBatch {
+  patrol_revision?: string
   plots: PlotStatisticsEntry[]
   control_baseline: AggregatedStatisticsEntry | null
   treatment_groups: TreatmentGroupStatistics[]
@@ -120,7 +121,8 @@ export function usePlotsStatistics(
         signal: controller.signal,
       })
       const result = await response.json().catch(() => null)
-      if (!response.ok || !result?.result || !result?.data) {
+      if (!response.ok || !result?.result || !Array.isArray(result?.data?.plots)
+        || !Array.isArray(result.data.treatment_groups)) {
         throw new Error(result?.message || '無法取得全區光譜統計資料')
       }
       if (requestVersion === version) {

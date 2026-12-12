@@ -16,6 +16,7 @@ from sqlmodel import Session
 
 from src.agents import ChatDeps, agent, scenario_agent, spectral_agent
 from src.agents.pydantic_agent import _normalize_interview_question
+from src.agents.patrol import interpret_crop
 from src.controllers.dependencies import (
     get_task_repo,
     get_task_usecase,
@@ -26,6 +27,7 @@ from src.entities.task import ModelMessageResponse, Task, Version
 from src.database import get_session
 from src.presenter.response_wrapper import success_response
 from src.usecases.ports.task import TaskPort
+from src.usecases.patrol_review import review_plot
 from src.usecases.task import TaskUseCase
 from src.utility.formulas import get_algorithm_list, normalize_rgb_formula
 from src.utility.image_export import EXPORT_MEDIA_TYPES, export_filename
@@ -59,11 +61,23 @@ class UpdatePlotsPayload(BaseModel):
     plots: list[PlotItemPayload]
 
 
+class PatrolReviewPayload(BaseModel, extra="forbid"):
+    plot_number: int = Field(strict=True, ge=1)
+    formulas: list[Literal["VARI", "NDYI", "GLI", "EXG", "MPRI"]] = Field(min_length=1, max_length=5)
+    patrol_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class DetectMarkersPayload(BaseModel):
     roi: list[float] | None = None
 
 
 NormalizedCoordinate = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class DetectPlotsPayload(BaseModel):
+    existing: list[Annotated[
+        list[tuple[NormalizedCoordinate, NormalizedCoordinate]], Field(min_length=3)
+    ]] = Field(default_factory=list)
 
 
 class RegionStatisticsPayload(BaseModel):
@@ -403,6 +417,20 @@ async def get_plots_statistics(
     return success_response(data=statistics)
 
 
+@router.post("/patrol-review/{task_id}")
+async def post_patrol_review(
+    task_id: str,
+    payload: PatrolReviewPayload,
+    usecase: TaskUseCase = Depends(get_task_usecase),
+    session: Session = Depends(get_session),
+) -> JSONResponse:
+    result = await review_plot(
+        usecase, task_id, payload.plot_number, payload.formulas, payload.patrol_revision,
+        reserve=lambda: consume_chat_quota(session), interpret=interpret_crop,
+    )
+    return success_response(data=result)
+
+
 @router.get("/odm-task-export/{task_id}")
 async def export_odm_task_image(
     task_id: str,
@@ -462,6 +490,16 @@ async def update_task_scenario(
     """主流程：更新指定航拍任務之試驗情境特徵。"""
     updated_scenario = await usecase.update_scenario(task_id, payload.scenario)
     return success_response(data=updated_scenario)
+
+
+@router.post("/detect-plots/{task_id}")
+async def detect_plots(
+    task_id: str,
+    payload: DetectPlotsPayload,
+    usecase: TaskUseCase = Depends(get_task_usecase),
+) -> JSONResponse:
+    suggestions = await usecase.suggest_plots(task_id, payload.existing)
+    return success_response(data=suggestions)
 
 
 @router.post("/detect-markers/{task_id}")

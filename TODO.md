@@ -8,4 +8,5 @@
 | **多時序（施藥前 vs 施藥後）跨任務對照分析** | 取得同一田區多日期連續航拍資料集時 |
 | **AI 指標深入解釋串接外部文獻檢索（RAG）** | 核心遙測指標比較流程與 Pydantic AI 工具調度實作穩定後 |
 | **多光譜感測器波段（如 NDRE 紅邊指標）支援** | 專案取得多光譜空拍影像輸入與輻射校正標準時 |
-| **Final PPT（>20 頁）與 Final Video（>10 分鐘 YouTube Demo）** | 12/21 期末交付前（程式碼、實驗數據與 DESIGN.md 均已就緒） |
+| **巡田雙人操作比較與農業審查** | 依[六區實測紀錄](docs/experiments/patrol.md)補齊兩人交叉操作時間及現場查核結果 |
+| **期末展示交付** | [24 頁簡報](docs/AgriVision-Patrol.pptx)和[中文影片](docs/AgriVision-Patrol.mp4)已完成，YouTube 發布待確認 |

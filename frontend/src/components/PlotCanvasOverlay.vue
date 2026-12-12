@@ -14,6 +14,8 @@ import {
   calculatePlotCentroid,
 } from '@/lib/usePlots'
 import type { CanvasViewport } from '@/lib/useCanvasViewport'
+import PlantPreviewLayer from './PlantPreviewLayer.vue'
+import type { PlantPreview } from '@/lib/usePlantDetection'
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +28,7 @@ const props = withDefaults(
     viewport: CanvasViewport
     gridState?: GridGeneratorState
     previewPlots?: NormalizedPoint[][]
+    plantPreviews?: PlantPreview[]
     canEdit?: boolean
     isRotateToolActive?: boolean
     clickSelectOnPan?: boolean
@@ -56,6 +59,9 @@ const emit = defineEmits<{
   (e: 'move-plot', payload: { plotNumber: number; delta: { dx: number; dy: number } }): void
   (e: 'move-plots', payload: { plotNumbers: number[]; delta: { dx: number; dy: number } }): void
   (e: 'toggle-exclude-grid-cell', cellIndex: number): void
+  (e: 'toggle-plant', index: number): void
+  (e: 'move-plant', index: number, center: NormalizedPoint): void
+  (e: 'cancel-scan'): void
 }>()
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
@@ -741,11 +747,20 @@ function drawPlotCentroidBadge(
   }
 
   ctx.font = 'bold 11px system-ui, sans-serif'
-  const textMetrics = ctx.measureText(text)
   const paddingX = 6
-  const paddingY = 3.5
-  const badgeW = textMetrics.width + paddingX * 2
+  let badgeW = ctx.measureText(text).width + paddingX * 2
   const badgeH = 18
+  if (!isEraserHover && !(isSelected && effectiveSelectedPlotNumbers.value.length === 1)) {
+    const screen = pts.map(props.viewport.normalizedToScreen)
+    const width = Math.max(...screen.map(p => p.x)) - Math.min(...screen.map(p => p.x))
+    const height = Math.max(...screen.map(p => p.y)) - Math.min(...screen.map(p => p.y))
+    if (height < badgeH) return
+    if (width < badgeW) {
+      text = `#${plot.plot_number}`
+      badgeW = ctx.measureText(text).width + paddingX * 2
+      if (width < badgeW) return
+    }
+  }
 
   ctx.save()
   ctx.beginPath()
@@ -1546,6 +1561,10 @@ function onDblClick(e: MouseEvent): void {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
+  if (props.plantPreviews) {
+    if (e.key === 'Escape') emit('cancel-scan')
+    return
+  }
   const targetTag = (e.target as HTMLElement)?.tagName?.toLowerCase()
   if (targetTag === 'input' || targetTag === 'textarea' || targetTag === 'select') return
 
@@ -1729,5 +1748,8 @@ watch(
     @dblclick="onDblClick"
   >
     <canvas ref="canvasRef" class="w-full h-full block" />
+    <PlantPreviewLayer v-if="plantPreviews?.length" :previews="plantPreviews" :viewport="viewport"
+      :class="{ '[&_polygon]:pointer-events-none': isRotateToolActive }"
+      @toggle="emit('toggle-plant', $event)" @move="(index, center) => emit('move-plant', index, center)" />
   </div>
 </template>

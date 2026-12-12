@@ -21,10 +21,11 @@ import {
 import PlotCanvasOverlay from '@/components/PlotCanvasOverlay.vue'
 import SpectralStatsPanel, { type FormulaMeta } from '@/components/SpectralStatsPanel.vue'
 import SpectralChatPanel from '@/components/SpectralChatPanel.vue'
+import PatrolPanel from '@/components/PatrolPanel.vue'
 import { useCanvasViewport, ROTATE_STEP_DEG } from '@/lib/useCanvasViewport'
 import { usePlotsStatistics } from '@/lib/usePlotsStatistics'
 import { normalizeRecommendedFormulas, type ScenarioData } from '@/lib/scenarioSchema'
-import type { PlotItem } from '@/lib/usePlots'
+import { parseCoords, type PlotItem } from '@/lib/usePlots'
 
 const props = defineProps<{
   projectId: string
@@ -41,6 +42,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:selectedFormula', formula: string): void
   (e: 'select-plots', plotNumbers: number[]): void
+  (e: 'patrol-unsaved', value: boolean): void
 }>()
 
 // 嚴格依步驟 2 情境規劃代理人決定的光譜清單過濾（舊專案未設定時退回全部 5 種 RGB 光譜）
@@ -85,6 +87,53 @@ const {
   error: statsError,
   refresh: refreshStats,
 } = usePlotsStatistics(taskIdRef, plotsSignature)
+
+const patrolOpen = ref(false)
+const needsCopy = ref(false)
+const patrolFormulas = computed(() => allowedFormulas.value.map(f => f.id))
+const pendingFocus = ref<number>()
+const mapError = ref(false)
+
+function setUnsaved(value: boolean) {
+  needsCopy.value = value
+  emit('patrol-unsaved', value)
+}
+
+function refreshWorkspace() {
+  if (needsCopy.value && !window.confirm('重新計算會清除未複製的現勘清單，繼續嗎？')) return
+  setUnsaved(false)
+  void refreshStats()
+}
+
+watch(plotsStatistics, batch => {
+  patrolOpen.value = !!batch && patrolFormulas.value.some(id => batch.outliers?.[id]?.length)
+})
+
+function locatePlot(number: number) {
+  pendingFocus.value = number
+  emit('select-plots', [number])
+  emit('update:selectedFormula', 'rgb')
+  nextTick(applyPendingFocus)
+}
+
+function applyPendingFocus() {
+  if (pendingFocus.value == null || isImageLoading.value || props.selectedFormula !== 'rgb') return
+  const plot = props.plots.find(p => p.plot_number === pendingFocus.value)
+  const el = viewportRef.value
+  if (!plot || !el || !imageRef.value?.naturalWidth) return
+  pendingFocus.value = undefined
+  viewport.focusPolygon(parseCoords(plot.coords), el.clientWidth, el.clientHeight)
+  if (!isDesktop.value) el.scrollIntoView({ block: 'nearest' })
+  nextTick(() => plotCanvasOverlayRef.value?.redraw())
+}
+
+watch(() => props.projectId, () => {
+  pendingFocus.value = undefined
+  setUnsaved(false)
+})
+watch(() => props.selectedPlotNumbers, numbers => {
+  if (numbers.length !== 1 || numbers[0] !== pendingFocus.value) pendingFocus.value = undefined
+})
 
 // 三欄可拖曳寬度比例（左 26% / 中 30% / 右 44%）
 const DEFAULT_LEFT_PCT = 26
@@ -170,6 +219,8 @@ watch(
   () => [props.projectId, props.selectedFormula],
   () => {
     isImageLoading.value = true
+    mapError.value = false
+    if (props.selectedFormula !== 'rgb') pendingFocus.value = undefined
   }
 )
 
@@ -203,8 +254,10 @@ function syncMapAfterResize() {
 
 function onImageLoaded() {
   isImageLoading.value = false
+  mapError.value = false
   nextTick(() => {
     onFitToScreen()
+    applyPendingFocus()
   })
 }
 
@@ -281,11 +334,11 @@ onUnmounted(() => {
     <div
       ref="layoutRef"
       data-testid="spectral-workspace-columns"
-      class="flex-1 h-full min-h-0 w-full flex flex-col lg:flex-row gap-2 lg:gap-0 overflow-hidden"
+      class="flex-1 h-full min-h-0 w-full flex flex-col lg:flex-row gap-2 lg:gap-0 overflow-y-auto lg:overflow-hidden"
     >
       <!-- 左欄：光譜演算法數值資訊 -->
       <div
-        class="min-h-0 min-w-0 lg:h-full flex flex-col overflow-hidden"
+        class="min-h-[400px] lg:min-h-0 min-w-0 lg:h-full flex flex-col overflow-hidden"
         :style="isDesktop ? { width: `${leftPct}%` } : undefined"
       >
         <SpectralStatsPanel
@@ -298,7 +351,7 @@ onUnmounted(() => {
           :loading="statsLoading"
           :error="statsError"
           @select-plots="emit('select-plots', $event)"
-          @refresh="refreshStats"
+          @refresh="refreshWorkspace"
         />
       </div>
 
@@ -321,10 +374,17 @@ onUnmounted(() => {
 
       <!-- 中欄：光譜分析代理人對話框 -->
       <div
-        class="min-h-0 min-w-0 lg:h-full flex flex-col overflow-hidden"
+        class="min-h-[520px] lg:min-h-0 min-w-0 lg:h-full flex flex-col gap-2 overflow-hidden"
         :style="isDesktop ? { width: `${middlePct}%` } : undefined"
       >
+        <PatrolPanel v-if="plotsStatistics" v-model:expanded="patrolOpen"
+          :task="projectId" :title="projectName || projectId" :batch="plotsStatistics"
+          :formulas="patrolFormulas" @locate="locatePlot" @unsaved="setUnsaved" />
+        <Button v-if="patrolOpen" variant="outline" size="sm" @click="patrolOpen = false">
+          開啟 AI 光譜分析顧問
+        </Button>
         <SpectralChatPanel
+          v-show="!patrolOpen"
           :project-id="projectId"
           :project-name="projectName"
           :plots="plots"
@@ -542,6 +602,9 @@ onUnmounted(() => {
           </Button>
         </div>
 
+        <p v-if="mapError" role="alert" class="absolute inset-x-0 top-1/2 z-10 text-white text-center text-sm">
+          無法載入影像，請重新整理。
+        </p>
         <!-- 影像載入中遮罩 -->
         <div
           v-if="isImageLoading && projectProgress === 100"
@@ -568,7 +631,7 @@ onUnmounted(() => {
             :src="currentImageUrl"
             :alt="projectName || '光譜正射影像'"
             @load="onImageLoaded"
-            @error="isImageLoading = false"
+            @error="isImageLoading = false; mapError = true"
           />
           <PlotCanvasOverlay
             v-if="projectProgress === 100"

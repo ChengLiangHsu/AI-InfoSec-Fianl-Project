@@ -11,6 +11,7 @@ import {
   X,
   Trash2,
   Grid,
+  ScanLine,
   Check,
   Link,
   Unlink,
@@ -50,6 +51,7 @@ const props = defineProps<{
   saveState?: PlotSaveState
   errorMessage?: string | null
   isDrawing: boolean
+  scanDisabled?: boolean
   gridState?: GridGeneratorState
 }>()
 
@@ -85,6 +87,7 @@ const emit = defineEmits<{
   (e: 'open-copy-from-project'): void
   (e: 'clear-all'): void
   (e: 'start-grid'): void
+  (e: 'detect-plants'): void
   (e: 'close-grid'): void
   (e: 'confirm-grid'): void
   (e: 'clear-excluded-cells'): void
@@ -322,6 +325,17 @@ onBeforeUnmount(() => {
           <TooltipContent side="left" class="text-xs">
             手動繪製模式 (矩形拉框 / 多邊形逐點)
           </TooltipContent>
+        </Tooltip>
+
+        <Tooltip v-if="!gridState?.isActive && !isDrawing">
+          <TooltipTrigger as-child>
+            <Button size="icon" variant="ghost" aria-label="自動框選小區"
+              class="size-9 cursor-pointer rounded-xl bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20 hover:text-emerald-100"
+              :disabled="scanDisabled" @click="emit('detect-plants')">
+              <ScanLine class="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="left" class="text-xs">自動框選小區（每株一框，先預覽）</TooltipContent>
         </Tooltip>
 
         <!-- 一鍵網格生成按鈕 -->

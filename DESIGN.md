@@ -104,7 +104,19 @@ graph TD
 
 ---
 
-## 5. AI Model & Multi-Agent Design (AI 模型與三代理人架構)
+<a id="patrol"></a>
+## 4.1 主動巡田與單區取證
+
+1. [步驟導覽](frontend/src/components/StepNavigationHUD.vue)要求使用者確認試驗情境指標。完成小區儲存後進入步驟 4。[巡田清單](frontend/src/lib/patrol.ts)沿用全田統計，按已確認指標過濾，以小區編號與指標去重，再依警示項數降序、小區編號升序排列。地圖圖層及單區選取不改變全田範圍。
+2. [工作區](frontend/src/components/SpectralWorkspace.vue)收到定位事件後切回 RGB，等影像載入及適應視窗完成才置中。切換專案會取消未完成的前端請求。[複查記錄](frontend/src/lib/usePatrolReview.ts)只存於記憶體，清單尚未複製時提醒使用者。無資料庫遷移。
+3. [全田統計](src/usecases/task.py)在既有 `GET /api/task/plots-statistics/{task_id}` 的資料新增 `patrol_revision`。以任務、情境、小區、正射圖大小及修改時間產生版本識別碼，供過期資料檢查。檔案大小與修改時間無法替代內容完整性驗證。
+4. [單區端點](src/controllers/task.py)為 `POST /api/task/patrol-review/{task_id}`。請求含正整數 `plot_number`、1 至 5 個不重複指標 `formulas` 與目前的 `patrol_revision`。回應沿用 `result/data` 包裝，回傳 `task_id`、`plot_number`、`patrol_revision`、`evidence` 與 `analysis`。分析欄位為 `observation`、`hypothesis`、`action`、`limitation`。
+5. [複查流程](src/usecases/patrol_review.py)檢查範圍並重算已儲存小區統計，限取本區警示。[影像裁切](src/utility/patrol_evidence.py)在原解析度遮蔽多邊形外像素，再縮至最長 768 px，另存無原始中繼資料的 PNG。取圖成功並確認版本後才預留一次 AI 額度。模型只接收裁圖與白名單數值欄位，不傳送使用者組名、備註或完整正射圖。
+6. [巡田 Agent](src/agents/patrol.py)使用 [Pydantic AI 結構化輸出](https://pydantic.dev/docs/ai/core-concepts/output/)，限時 60 秒，每次複查最多兩次模型請求。模型不具備寫入工具。後端回傳前再次檢查版本，前端再核對任務、小區及警示值。無效請求、無對應小區、過期版本、額度用完或模型失敗時，保留證據卡與手動複查。
+
+**驗證界線**　欄位驗證與數值比對能阻止部分引用錯誤，無法保證模型辨識出的地物或推測原因正確。[六區實測紀錄與人工比較方法](docs/experiments/patrol.md)。
+
+## 5. AI Model & Multi-Agent Design (AI 模型與代理人架構)
 
 系統採用 [Pydantic AI](https://ai.pydantic.dev/) 作為結構化工具調度框架，搭配 Gemini 多模態模型，並依工作流階段切分為三個職責邊界嚴格隔離的代理人：
 

@@ -82,8 +82,11 @@ import FloatingPersona from './components/FloatingPersona.vue'
 import DroneHomeUpload from './components/DroneHomeUpload.vue'
 import ScenarioWorkspace from './components/ScenarioWorkspace.vue'
 import SpectralWorkspace from './components/SpectralWorkspace.vue'
-import { hasConfiguredScenario, type ScenarioData } from './lib/scenarioSchema'
+import { hasConfiguredScenario, normalizeRecommendedFormulas, type ScenarioData } from './lib/scenarioSchema'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import PlotToolbar from './components/PlotToolbar.vue'
+import PlantDetectionPanel from './components/PlantDetectionPanel.vue'
+import { usePlantDetection } from './lib/usePlantDetection'
 import PlotCanvasOverlay from './components/PlotCanvasOverlay.vue'
 import PlotTreatmentDialog, { type TreatmentData } from './components/PlotTreatmentDialog.vue'
 import StepNavigationHUD from './components/StepNavigationHUD.vue'
@@ -143,6 +146,22 @@ const {
   importPlotsFromExternal,
   setScenario,
 } = usePlots()
+
+const detection = usePlantDetection(plots, importPlotsFromExternal)
+const { active: scanning, previews, adjustment } = detection
+const plotsReady = ref(false)
+
+function scanPlants() {
+  if (!selectedProject.value || !plotsReady.value || currentStep.value !== 3) return
+  activeMode.value = 'pan'
+  isRotateToolActive.value = false
+  clearPlotSelection()
+  void detection.scan(selectedProject.value.id)
+}
+
+function canLeavePreview() {
+  return !previews.value.length || window.confirm('尚未確認新增小區，確定捨棄預覽並離開？')
+}
 
 const previewGridPlots = computed(() => {
   if (!gridState.value.isActive) return []
@@ -491,9 +510,32 @@ function resetStepFormula(targetStep: 1 | 2 | 3 | 4) {
   }
 }
 
-// 處理步驟切換，若目標步驟尚未解鎖則顯示對應提示訊息
+const analysisDialog = ref(false)
+const patrolUnsaved = ref(false)
+const analysisIds = computed(() => {
+  const recommended = normalizeRecommendedFormulas(selectedProject.value?.scenario?.recommended_formulas)
+  return recommended.length ? recommended : formulas.value.map(f => f.id)
+})
+
+function canLeavePatrol() {
+  return !patrolUnsaved.value || window.confirm('現勘清單尚未複製。離開會清除複查進度，確定離開？')
+}
+
+function selectProject(project: Project | null) {
+  if (project?.id === selectedProject.value?.id || !canLeavePatrol() || !canLeavePreview()) return
+  selectedProject.value = project
+}
+
+function startAnalysis() {
+  if (!isStepUnlocked(4)) return
+  analysisDialog.value = false
+  void handleStepChange(4)
+}
+
 async function handleStepChange(targetStep: 1 | 2 | 3 | 4) {
   if (targetStep === currentStep.value) return
+  if (!canLeavePreview()) return
+  if (currentStep.value === 4 && !canLeavePatrol()) return
   if (!isStepUnlocked(targetStep)) {
     if ((selectedProject.value?.progress ?? 0) < 100) {
       alert(`需待正射影像拼接完成（目前進度 ${selectedProject.value?.progress ?? 0}%）方可進入該步驟`)
@@ -504,12 +546,27 @@ async function handleStepChange(targetStep: 1 | 2 | 3 | 4) {
     }
     return
   }
+  if (targetStep === 4) {
+    const projectId = selectedProject.value?.id
+    if (!await flushAutoSave(projectId) || isDirty.value) {
+      alert('請先儲存小區標註，再開始分析。')
+      return
+    }
+    if (projectId === selectedProject.value?.id) enterStep(4)
+    return
+  }
   if (currentStep.value === 3) {
     const canLeave = await ensurePlotsSavedBeforeLeave(
       '小區標註自動儲存失敗，尚有未儲存的變更，確定要切換步驟嗎？'
     )
     if (!canLeave) return
   }
+  enterStep(targetStep)
+}
+
+function enterStep(targetStep: 1 | 2 | 3 | 4) {
+  detection.cancel()
+  patrolUnsaved.value = false
   currentStep.value = targetStep
   activeMode.value = 'pan'
   isRotateToolActive.value = false
@@ -526,6 +583,7 @@ async function handleStepChange(targetStep: 1 | 2 | 3 | 4) {
 }
 
 async function handleGoHome() {
+  if (!canLeavePatrol() || !canLeavePreview()) return
   const canLeave = await ensurePlotsSavedBeforeLeave(
     '小區標註自動儲存失敗，是否確定返回主畫面？未儲存的變更將會遺失。'
   )
@@ -682,6 +740,7 @@ async function handleCancelStitching(id: string) {
 }
 
 async function handleDeleteProject(id: string) {
+  if (!canLeavePatrol()) return
   if (!confirm("確定要刪除此專案嗎？")) return
   const response = await fetch(`/api/task/odm-task/${id}`, {
     method: "DELETE",
@@ -692,11 +751,16 @@ async function handleDeleteProject(id: string) {
   }
   projects.value = projects.value.filter((p) => p.id !== id)
   if (selectedProject.value?.id === id) {
+    patrolUnsaved.value = false
     await handleGoHome()
   }
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (patrolUnsaved.value) {
+    event.preventDefault()
+    event.returnValue = ''
+  }
   if (selectedProject.value?.id && (isDirty.value || isSaving.value)) {
     void flushAutoSave(selectedProject.value.id, { keepalive: true })
     event.preventDefault()
@@ -743,12 +807,17 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  detection.cancel()
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('beforeunload', handleBeforeUnload)
   cancelPendingAutoSave()
 })
 
 watch(selectedProject, async (newProj, oldProj) => {
+  detection.cancel()
+  plotsReady.value = false
+  patrolUnsaved.value = false
+  analysisDialog.value = false
   if (oldProj?.id && oldProj.id !== newProj?.id && (isDirty.value || isSaving.value)) {
     await flushAutoSave(oldProj.id)
   }
@@ -759,6 +828,7 @@ watch(selectedProject, async (newProj, oldProj) => {
   if (newProj?.id) {
     setScenario(newProj.scenario || null)
     await loadPlots(newProj.id)
+    if (selectedProject.value?.id === newProj.id) plotsReady.value = !errorMessage.value
   } else {
     setScenario(null)
     await loadPlots('')
@@ -771,7 +841,7 @@ watch(selectedProject, async (newProj, oldProj) => {
   <SidebarProvider :style="{
     '--sidebar-width': '350px',
   }">
-    <AppSidebar v-model:is-creating-project="isCreatingProject" v-model:selected-project="selectedProject"
+    <AppSidebar v-model:is-creating-project="isCreatingProject" :selected-project="selectedProject" @update:selected-project="selectProject"
       v-model:projects="projects" />
     <SidebarInset>
       <header class="bg-background sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b px-4">
@@ -873,6 +943,13 @@ watch(selectedProject, async (newProj, oldProj) => {
               儲存失敗（點擊重試）
             </button>
             <Badge
+              v-else-if="scanning && currentStep === 3"
+              variant="outline"
+              class="border-yellow-400/40 text-xs text-yellow-200"
+            >
+              預覽中，尚未新增
+            </Badge>
+            <Badge
               v-else-if="selectedProject.progress === 100 && currentStep === 3 && saveState === 'saved'"
               data-testid="plots-autosave-status"
               variant="outline"
@@ -906,6 +983,7 @@ watch(selectedProject, async (newProj, oldProj) => {
         <!-- 步驟 4：三欄可拖曳光譜分析工作區（左數值｜中代理人｜右光譜正射圖） -->
         <SpectralWorkspace
           v-else-if="currentStep === 4"
+          @patrol-unsaved="patrolUnsaved = $event"
           :project-id="selectedProject.id"
           :project-name="selectedProject.name"
           :project-progress="selectedProject.progress"
@@ -1092,8 +1170,14 @@ watch(selectedProject, async (newProj, oldProj) => {
           </div>
 
           <!-- 右側垂直小畫家工具列 (僅步驟 3 顯示) -->
+          <PlantDetectionPanel v-if="scanning && currentStep === 3"
+            v-model="adjustment" :phase="detection.phase.value" :error="detection.error.value"
+            :total="previews.length" :pending="detection.pending.value" :included="detection.included.value.length"
+            @confirm="detection.confirm" @cancel="detection.cancel" @retry="scanPlants" />
           <PlotToolbar
-            v-if="selectedProject.progress === 100 && currentStep === 3"
+            v-else-if="selectedProject.progress === 100 && currentStep === 3"
+            :scan-disabled="!plotsReady"
+            @detect-plants="scanPlants"
             v-model:active-mode="activeMode"
             v-model:draw-tool="drawTool"
             :plots="plots"
@@ -1164,7 +1248,11 @@ watch(selectedProject, async (newProj, oldProj) => {
               :plots="currentStep === 3 || currentStep === 4 ? plots : []"
               :active-mode="currentStep === 3 ? activeMode : currentStep === 4 ? (activeMode === 'select' ? 'select' : 'pan') : 'pan'"
               :draw-tool="currentStep === 3 ? drawTool : 'rect'"
-              :can-edit="currentStep === 3"
+              :can-edit="currentStep === 3 && !scanning"
+              :plant-previews="scanning ? previews : undefined"
+              @toggle-plant="detection.toggle"
+              @move-plant="detection.move"
+              @cancel-scan="detection.cancel"
               :selected-plot-number="currentStep === 3 || currentStep === 4 ? selectedPlotNumber : null"
               :selected-plot-numbers="currentStep === 3 || currentStep === 4 ? selectedPlotNumbers : []"
               :get-plot-color="getPlotColor"
@@ -1223,6 +1311,7 @@ watch(selectedProject, async (newProj, oldProj) => {
             :project-progress="selectedProject.progress"
             :has-scenario="hasConfiguredScenario(selectedProject.scenario)"
             :has-plots="plots.length > 0"
+            @request-analysis="analysisDialog = true"
             @change-step="handleStepChange"
           />
         </div>
@@ -1232,6 +1321,22 @@ watch(selectedProject, async (newProj, oldProj) => {
       </div>
     </SidebarInset>
   </SidebarProvider>
+  <Dialog v-model:open="analysisDialog">
+    <DialogContent class="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>確認全田分析範圍</DialogTitle>
+        <DialogDescription>將依試驗情境比較 {{ plots.length }} 個小區，並整理巡田警示。只有選擇 AI 深入分析時，才會將該區裁圖送至模型。</DialogDescription>
+      </DialogHeader>
+      <div class="flex flex-wrap gap-2">
+        <Badge v-for="id in analysisIds" :key="id" variant="secondary">{{ id }}</Badge>
+        <p v-if="!analysisIds.length" class="text-sm text-destructive">指標尚未載入，請重新整理。</p>
+      </div>
+      <div class="flex justify-end gap-2">
+        <Button variant="outline" @click="analysisDialog = false">返回</Button>
+        <Button :disabled="!analysisIds.length || isSaving" @click="startAnalysis">確認指標並分析</Button>
+      </div>
+    </DialogContent>
+  </Dialog>
   <!-- 懸浮 Persona AI 代理人組件 (手動全流程測試暫時停用) -->
   <!--
   <FloatingPersona

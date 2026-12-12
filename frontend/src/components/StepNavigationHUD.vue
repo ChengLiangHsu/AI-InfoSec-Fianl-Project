@@ -24,6 +24,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'changeStep', step: 1 | 2 | 3 | 4): void
+  (e: 'requestAnalysis'): void
 }>()
 
 // 步驟 3 需同時完成正射影像拼接（100%）與步驟 2 試驗情境表單建置
@@ -95,7 +96,8 @@ function handlePrev() {
 
 function handleNext() {
   if (props.currentStep < 4 && isNextUnlocked.value) {
-    emit('changeStep', nextStepId.value)
+    if (nextStepId.value === 4) emit('requestAnalysis')
+    else emit('changeStep', nextStepId.value)
   }
 }
 </script>

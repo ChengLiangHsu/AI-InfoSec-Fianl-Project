@@ -22,6 +22,8 @@ from src.utility.imagery import create_orthophoto_preview, extract_orthophoto_ti
 from src.utility.image_export import EXPORT_MEDIA_TYPES, convert_image_export
 from src.utility.formulas import normalize_rgb_formula
 from src.utility.marker_detection import detect_white_marker_corners
+from src.utility.plant_detection import detect_plants
+from src.utility.patrol_evidence import patrol_revision
 from src.utility.spectral import generate_spectral_image
 from src.utility.region_statistics import (
     calculate_plots_statistics,
@@ -545,7 +547,10 @@ class TaskUseCase:
             }
             for p in task.plots
         ]
-        return await asyncio.to_thread(calculate_plots_statistics, path, plots_dicts)
+        revision = patrol_revision(task, path)
+        batch = await asyncio.to_thread(calculate_plots_statistics, path, plots_dicts)
+        batch["patrol_revision"] = revision
+        return batch
 
     async def get_image_export_path(self, task_id: str, formula: str, file_format: str) -> Path:
         """Orchestrate a read-only export independently of plots and workflow steps."""
@@ -629,6 +634,12 @@ class TaskUseCase:
         _validate_task_id(task_id)
         await self.task_port.get_task(task_id)
         await self.task_port.clear_messages(task_id, channel=channel)
+
+    async def suggest_plots(
+        self, task_id: str, existing: list[list[tuple[float, float]]]
+    ) -> dict:
+        ortho_path = await self.get_orthophoto_path(task_id)
+        return await asyncio.to_thread(detect_plants, ortho_path, existing)
 
     async def detect_plot_markers(
         self, task_id: str, roi: Sequence[float] | None = None

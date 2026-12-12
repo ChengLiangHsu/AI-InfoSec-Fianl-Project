@@ -312,6 +312,19 @@ export function useCanvasViewport() {
     panY.value = (viewportHeight - fittedH) / 2
   }
 
+  function focusPolygon(points: NormalizedPoint[], width: number, height: number) {
+    if (!points.length || !width || !height || !baseWidth.value || !baseHeight.value) return
+    const xs = points.map(p => p.x * baseWidth.value)
+    const ys = points.map(p => p.y * baseHeight.value)
+    const left = Math.min(...xs), right = Math.max(...xs)
+    const top = Math.min(...ys), bottom = Math.max(...ys)
+    const zoom = clampScale(0.62 * Math.min(width / (right - left), height / (bottom - top)))
+    rotation.value = 0
+    scale.value = zoom
+    panX.value = (width - (left + right) * zoom) / 2
+    panY.value = (height - (top + bottom) * zoom) / 2
+  }
+
   function screenToNormalized(screenX: number, screenY: number): NormalizedPoint {
     const currentW = baseWidth.value * scale.value
     const currentH = baseHeight.value * scale.value
@@ -398,6 +411,7 @@ export function useCanvasViewport() {
     updatePan,
     endPan,
     fitToViewport,
+    focusPolygon,
     screenToNormalized,
     normalizedToScreen,
     resetTransform,

@@ -1,5 +1,37 @@
 # 田間無人機影像智慧決策
 
+## 自動框選小區
+
+步驟 3 在右側工具列點選綠色掃描圖示「自動框選小區」。系統掃描整張正射圖，每株建議一個框，略過中心已落在既有小區內的植株。框的尺寸和角度取自已有標註的中位數，沒有標註時依株距估算。使用手動畫框或網格時，請先結束該次繪製。
+
+- 綠色實線會加入，黃色虛線待確認，灰色虛線已排除。點框即可切換，拖曳可移動單框，右側滑桿可統一調整尺寸與角度。
+- 按「確認新增」才會接續編號、設為對照組（CK）並自動儲存。按「取消」或 Esc 可捨棄預覽。若標籤太密，放大或選取單區即可檢視。
+- [掃描介面](src/controllers/task.py) `POST /api/task/detect-plots/{task_id}` 接收 `existing` 正規化多邊形陣列，回傳分析圖尺寸、框寬高及角度、各株中心與確認狀態。[單株辨識](src/utility/plant_detection.py)採用色度正規化的超綠指數、局部亮度差、[OpenCV 分水嶺](https://docs.opencv.org/4.x/d2/dbd/tutorial_distance_transform.html)與鄰株間距。全程在專案伺服器運算，不呼叫外部模型。
+- 適合株間可見裸土的田區。相連樹冠、雜草、周邊林木及低解析度影像可能漏框或誤框。[樣圖](docs/experiments/patrol-field.png)中央六列的[回歸測試](tests/test_plant_detection.py)使用目視估計的 54 個中心，容許 18 像素偏差，每株至多配對一次。該區曾用於調校，結果不能代表全田或其他作物的辨識率。
+
+## AI 主動巡田
+
+[期末簡報](docs/AgriVision-Patrol.pptx) · [中文示範影片](docs/AgriVision-Patrol.mp4) · [實測與限制](docs/experiments/patrol.md) · [巡田設計](DESIGN.md#patrol)
+
+步驟 3 點選「下一步：光譜分析」，核對試驗情境指定的指標，再按「確認指標並分析」。步驟 4 中欄會把同一小區的警示合併，點選「開始複查」即可定位 RGB 原圖。排序依警示項數，不能用來判定病害嚴重度。
+
+- 展開卡片核對數值與原因。點選「AI 深入分析」才會把該區遮罩裁圖和觸發警示的統計值送至所設定的外部模型，使用一次專案 AI 請求額度。模型判讀仍需人工核對。
+- 選「已查看」或「列入現勘」後自動移到下一區。展開已處理的卡片可撤銷。複查狀態只在當次工作區保留，離開或重算前請複製現勘清單。
+- 收起摘要即可使用原本的光譜問答。沒有模型金鑰時，仍可使用清單、地圖及手動複查。
+
+### 本機示範
+
+在根目錄執行下列命令，開啟 [AgriVision 示範田](http://127.0.0.1:8765)，從左側專案列表選取示範田。使用內附[正射圖](docs/experiments/patrol-field.png)和[標準網格](docs/experiments/patrol-plots.json)，無須啟動 NodeODM。
+
+```sh
+uv sync
+npm --prefix frontend ci
+npm --prefix frontend run build
+uv run python -m scripts.patrol_demo
+```
+
+示範程式使用獨立暫存資料庫，停止後清除。執行 `uv run python -m scripts.patrol_demo --vari-only` 可改用單一 VARI 指標。示範的模型連線仍讀取本機設定，會實際使用模型額度。詳見[示範入口](scripts/patrol_demo.py)。
+
 > 🌐 **線上系統體驗入口**：[https://5114050012.duckdns.org](https://5114050012.duckdns.org)  
 > 📐 **完整系統設計規格書**：[DESIGN.md](DESIGN.md) ｜ 🧪 **可重現量化實驗報告**：[docs/experiments/README.md](docs/experiments/README.md)
 
