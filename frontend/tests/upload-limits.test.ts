@@ -17,9 +17,9 @@ function makeFile(name: string, size: number): File {
 
 describe('upload limits and batched upload', () => {
   beforeEach(() => {
-    uploadLimits.images = 500
+    uploadLimits.images = 700
     uploadLimits.image_bytes = 25 * 1024 * 1024
-    uploadLimits.upload_bytes = 6 * 1024 * 1024 * 1024
+    uploadLimits.upload_bytes = 9 * 1024 * 1024 * 1024
     vi.stubGlobal('alert', vi.fn())
   })
 
@@ -28,23 +28,23 @@ describe('upload limits and batched upload', () => {
     vi.restoreAllMocks()
   })
 
-  it('defaults to 500 images and 6 GiB total upload size', () => {
-    expect(uploadLimits.images).toBe(500)
-    expect(uploadLimits.upload_bytes).toBe(6 * 1024 * 1024 * 1024)
+  it('defaults to 700 images and 9 GiB total upload size', () => {
+    expect(uploadLimits.images).toBe(700)
+    expect(uploadLimits.upload_bytes).toBe(9 * 1024 * 1024 * 1024)
   })
 
-  it('accepts 500 valid files and rejects 501 files', () => {
-    const files500 = Array.from({ length: 500 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
-    expect(getUploadError(files500)).toBeNull()
+  it('accepts 700 valid files and rejects 701 files', () => {
+    const files700 = Array.from({ length: 700 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
+    expect(getUploadError(files700)).toBeNull()
 
-    const files501 = Array.from({ length: 501 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
-    expect(getUploadError(files501)).toBe('每個任務最多 500 張照片')
+    const files701 = Array.from({ length: 701 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
+    expect(getUploadError(files701)).toBe('每個任務最多 700 張照片')
   })
 
-  it('splits 500 small files into 25 batches of 20 and respects 100 MiB cap', () => {
-    const files500 = Array.from({ length: 500 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
-    const batches = splitUploadBatches(files500)
-    expect(batches).toHaveLength(25)
+  it('splits 700 small files into 35 batches of 20 and respects 100 MiB cap', () => {
+    const files700 = Array.from({ length: 700 }, (_, i) => makeFile(`f_${i}.jpg`, 1024))
+    const batches = splitUploadBatches(files700)
+    expect(batches).toHaveLength(35)
     expect(batches.every((b) => b.length === 20)).toBe(true)
 
     const largeFiles = Array.from({ length: 6 }, (_, i) =>

@@ -1,7 +1,7 @@
 export const uploadLimits = {
-  images: 500,
+  images: 700,
   image_bytes: 25 * 1024 * 1024,
-  upload_bytes: 6 * 1024 * 1024 * 1024,
+  upload_bytes: 9 * 1024 * 1024 * 1024,
   active_tasks: 3,
 }
 

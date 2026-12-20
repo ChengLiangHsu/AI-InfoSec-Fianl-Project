@@ -157,25 +157,25 @@ def _build_test_client() -> tuple[TestClient, _InMemoryTaskPort, _FakeOdmPort]:
 
 
 def test_default_limits_and_session_endpoint() -> None:
-    assert MAX_IMAGES == 500
-    assert MAX_UPLOAD_BYTES == 6 * 1024 * 1024 * 1024
+    assert MAX_IMAGES == 700
+    assert MAX_UPLOAD_BYTES == 9 * 1024 * 1024 * 1024
 
     client, _, _ = _build_test_client()
     res = client.get("/api/session")
     assert res.status_code == 200
     limits = res.json()["data"]["limits"]
-    assert limits["images"] == 500
-    assert limits["upload_bytes"] == 6 * 1024 * 1024 * 1024
+    assert limits["images"] == 700
+    assert limits["upload_bytes"] == 9 * 1024 * 1024 * 1024
 
 
-def test_prepare_uploads_accepts_500_and_rejects_501() -> None:
-    files_500 = [_make_upload_file(f"img_{i:03d}.png") for i in range(500)]
-    prepared = asyncio.run(prepare_uploads(files_500))
-    assert len(prepared) == 500
+def test_prepare_uploads_accepts_700_and_rejects_701() -> None:
+    files_700 = [_make_upload_file(f"img_{i:03d}.png") for i in range(700)]
+    prepared = asyncio.run(prepare_uploads(files_700))
+    assert len(prepared) == 700
 
-    files_501 = [_make_upload_file(f"img_{i:03d}.png") for i in range(501)]
+    files_701 = [_make_upload_file(f"img_{i:03d}.png") for i in range(701)]
     with pytest.raises(HTTPException) as exc_info:
-        asyncio.run(prepare_uploads(files_501))
+        asyncio.run(prepare_uploads(files_701))
     assert exc_info.value.status_code == 400
 
 
@@ -211,27 +211,27 @@ def test_prepare_upload_batch_enforces_remaining_limits_and_security() -> None:
     assert bad_exc.value.status_code == 400
 
 
-def test_chunked_upload_routes_500_images_and_enforce_limits() -> None:
+def test_chunked_upload_routes_700_images_and_enforce_limits() -> None:
     _UPLOAD_SESSIONS.clear()
     client, task_port, odm_port = _build_test_client()
 
-    # 501 rejected at /init
+    # 701 rejected at /init
     res_too_many = client.post(
         "/api/task/odm-task/init",
-        json={"name": "TooMany", "total_images": 501, "total_bytes": 501 * len(PNG_BYTES)},
+        json={"name": "TooMany", "total_images": 701, "total_bytes": 701 * len(PNG_BYTES)},
     )
     assert res_too_many.status_code == 400
 
-    # Valid init for 500 images
+    # Valid init for 700 images
     res_init = client.post(
         "/api/task/odm-task/init",
-        json={"name": "Field500", "total_images": 500, "total_bytes": 500 * len(PNG_BYTES)},
+        json={"name": "Field700", "total_images": 700, "total_bytes": 700 * len(PNG_BYTES)},
     )
     assert res_init.status_code == 200
     upload_id = res_init.json()["data"]["upload_id"]
 
-    # Upload 25 batches of 20 images = 500 images total
-    for batch_idx in range(25):
+    # Upload 35 batches of 20 images = 700 images total
+    for batch_idx in range(35):
         files = [
             ("files", (f"img_{batch_idx:02d}_{i:02d}.png", PNG_BYTES, "image/png"))
             for i in range(20)
@@ -240,21 +240,21 @@ def test_chunked_upload_routes_500_images_and_enforce_limits() -> None:
         assert res_up.status_code == 200
         assert res_up.json()["data"]["uploaded_images"] == (batch_idx + 1) * 20
 
-    # 501st image rejected cumulatively
+    # 701st image rejected cumulatively
     res_extra = client.post(
         f"/api/task/odm-task/upload/{upload_id}",
         files=[("files", ("extra.png", PNG_BYTES, "image/png"))],
     )
     assert res_extra.status_code == 400
 
-    # Commit succeeds and records 500 images
+    # Commit succeeds and records 700 images
     res_commit = client.post(f"/api/task/odm-task/commit/{upload_id}")
     assert res_commit.status_code == 200
     data = res_commit.json()["data"]
     assert data["id"] == upload_id
-    assert data["images"] == 500
-    assert task_port.tasks[upload_id].images == 500
-    assert len(odm_port.batches[upload_id]) == 500
+    assert data["images"] == 700
+    assert task_port.tasks[upload_id].images == 700
+    assert len(odm_port.batches[upload_id]) == 700
     assert upload_id in odm_port.committed
     assert upload_id not in _UPLOAD_SESSIONS
 
