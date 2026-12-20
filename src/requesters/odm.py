@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from typing import Any, BinaryIO
+from urllib.parse import urlparse
 
 import httpx
 
@@ -57,12 +58,20 @@ def _parse_task_uuid(data: dict[str, Any]) -> str:
     return uuid_val
 
 
+def _is_loopback_url(url: str) -> bool:
+    hostname = (urlparse(url).hostname or "").lower()
+    return hostname in {"localhost", "127.0.0.1", "::1"}
+
+
 class OdmRequester(OdmPort):
     """NodeODM HTTP 請求適配器：實作 OdmPort 介面契約，負責與 NodeODM 進行非同步 HTTP 通訊。"""
 
     def __init__(self, base_url: str = "http://localhost:3002") -> None:
         self.base_url = base_url.rstrip("/")
-        self._client = httpx.AsyncClient(base_url=self.base_url)
+        self._client = httpx.AsyncClient(
+            base_url=self.base_url,
+            trust_env=not _is_loopback_url(self.base_url),
+        )
 
     async def aclose(self) -> None:
         """釋放 HTTP 連線池。"""
@@ -87,7 +96,7 @@ class OdmRequester(OdmPort):
         files: list[UploadImage],
         name: str | None = None,
         options: list[dict[str, Any]] | None = None,
-        timeout: float = 120.0,
+        timeout: float = 600.0,
     ) -> str:
         """非同步上傳航拍影像資料包至 NodeODM /task/new，派送拼圖任務並取得回傳之任務 UUID。"""
         _validate_files_payload(files)
@@ -102,6 +111,66 @@ class OdmRequester(OdmPort):
         )
         resp.raise_for_status()
         return _parse_task_uuid(resp.json())
+
+    async def init_task_upload(
+        self,
+        name: str | None = None,
+        options: list[dict[str, Any]] | None = None,
+        timeout: float = 30.0,
+    ) -> str:
+        """向 NodeODM /task/new/init 初始化分批上傳任務（multipart/form-data）。"""
+        data_payload = _build_data_payload(name, options)
+        # NodeODM 使用 multer().none()，僅解析 multipart/form-data 欄位。
+        multipart_fields = [
+            (key, (None, value)) for key, value in data_payload.items()
+        ] or [("_init", (None, "1"))]
+        resp = await self._client.post(
+            f"{self.base_url}/task/new/init",
+            files=multipart_fields,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(f"NodeODM 初始化上傳任務失敗: {data['error']}")
+        return _parse_task_uuid(data)
+
+    async def upload_task_files(
+        self,
+        task_id: str,
+        files: list[UploadImage],
+        timeout: float = 300.0,
+    ) -> None:
+        """向 NodeODM /task/new/upload/{uuid} 上傳單批航拍影像。"""
+        _validate_task_id(task_id)
+        _validate_files_payload(files)
+        multipart_files = _build_multipart_payload(files)
+        resp = await self._client.post(
+            f"{self.base_url}/task/new/upload/{task_id}",
+            files=multipart_files,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("error") or not data.get("success"):
+            raise RuntimeError(f"NodeODM 上傳照片批次失敗: {data}")
+
+    async def commit_task_upload(
+        self,
+        task_id: str,
+        timeout: float = 60.0,
+    ) -> str:
+        """向 NodeODM /task/new/commit/{uuid} 提交已上傳完成的任務。"""
+        _validate_task_id(task_id)
+        resp = await self._client.post(
+            f"{self.base_url}/task/new/commit/{task_id}",
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(f"NodeODM 提交任務失敗: {data['error']}")
+        return _parse_task_uuid(data)
 
     async def count_active_tasks(self) -> int:
         """由 NodeODM 狀態統計全站待處理任務，避免瀏覽器關閉後佔額不釋放。"""

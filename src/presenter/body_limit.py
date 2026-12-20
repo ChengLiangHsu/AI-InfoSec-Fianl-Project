@@ -15,8 +15,11 @@ class BodyLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        is_upload = scope["path"] == "/api/task/odm-task" and scope["method"] == "POST"
-        limit = MAX_UPLOAD_BYTES + 1024 * 1024 if is_upload else 4 * 1024 * 1024
+        is_upload = scope["method"] == "POST" and (
+            scope["path"] == "/api/task/odm-task"
+            or scope["path"].startswith("/api/task/odm-task/upload/")
+        )
+        limit = MAX_UPLOAD_BYTES + 4 * 1024 * 1024 if is_upload else 4 * 1024 * 1024
         headers = dict(scope.get("headers", []))
         length = headers.get(b"content-length", b"0")
         if length.isdigit() and int(length) > limit:

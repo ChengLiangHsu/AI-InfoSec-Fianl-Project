@@ -1,7 +1,7 @@
 export const uploadLimits = {
-  images: 100,
+  images: 500,
   image_bytes: 25 * 1024 * 1024,
-  upload_bytes: 1024 * 1024 * 1024,
+  upload_bytes: 6 * 1024 * 1024 * 1024,
   active_tasks: 3,
 }
 
@@ -21,4 +21,31 @@ export function getUploadError(files: File[]): string | null {
     return `每個任務總量不得超過 ${uploadLimits.upload_bytes / 1024 / 1024} MiB`
   }
   return null
+}
+
+export function splitUploadBatches(
+  files: File[],
+  maxFilesPerBatch = 20,
+  maxBytesPerBatch = 100 * 1024 * 1024,
+): File[][] {
+  const batches: File[][] = []
+  let current: File[] = []
+  let currentBytes = 0
+
+  for (const file of files) {
+    const exceedsCount = current.length >= maxFilesPerBatch
+    const exceedsBytes = current.length > 0 && currentBytes + file.size > maxBytesPerBatch
+    if (exceedsCount || exceedsBytes) {
+      batches.push(current)
+      current = []
+      currentBytes = 0
+    }
+    current.push(file)
+    currentBytes += file.size
+  }
+
+  if (current.length > 0) {
+    batches.push(current)
+  }
+  return batches
 }

@@ -421,6 +421,45 @@ class TaskUseCase:
             raise
         return task
 
+    async def init_chunked_task(self, name: str) -> str:
+        """初始化分批上傳任務，確認全站同時處理額度並向 NodeODM 取得任務 UUID。"""
+        _validate_task_name(name)
+        if await self.odm_port.count_active_tasks() >= MAX_ACTIVE_TASKS:
+            raise RuntimeError(f"目前已有 {MAX_ACTIVE_TASKS} 個待處理任務，請稍後再試")
+        return await self.odm_port.init_task_upload(
+            name=name,
+            options=_build_odm_processing_options(),
+        )
+
+    async def upload_chunked_task_files(
+        self, task_id: str, files: list[UploadImage]
+    ) -> None:
+        """將單批已驗證影像轉送至 NodeODM 分批上傳工作階段。"""
+        _validate_task_id(task_id)
+        if not files:
+            raise ValueError("上傳相片清單不得為空")
+        await self.odm_port.upload_task_files(task_id=task_id, files=files)
+
+    async def commit_chunked_task(
+        self, task_id: str, name: str, total_images: int
+    ) -> Task:
+        """提交分批上傳任務至 NodeODM 佇列並寫入資料庫。"""
+        _validate_task_id(task_id)
+        _validate_task_name(name)
+        if total_images < 1:
+            raise ValueError("上傳相片數量必須大於 0")
+        if await self.odm_port.count_active_tasks() >= MAX_ACTIVE_TASKS:
+            raise RuntimeError(f"目前已有 {MAX_ACTIVE_TASKS} 個待處理任務，請稍後再試")
+
+        committed_id = await self.odm_port.commit_task_upload(task_id=task_id)
+        task = Task(id=committed_id, name=name, images=total_images, progress=0)
+        try:
+            await self.task_port.add_task(task)
+        except Exception:
+            await self.odm_port.remove_task(committed_id)
+            raise
+        return task
+
     async def get_task(self, task_id: str) -> Task:
         """依據 task_id 查詢任務，若不存在則由 Port 拋出 KeyError。"""
         _validate_task_id(task_id)

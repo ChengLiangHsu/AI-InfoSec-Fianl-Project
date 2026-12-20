@@ -18,9 +18,35 @@ class OdmPort(Protocol):
         files: list[UploadImage],
         name: str | None = None,
         options: list[dict[str, Any]] | None = None,
-        timeout: float = 120.0,
+        timeout: float = 600.0,
     ) -> str:
         """非同步上傳航拍影像資料包至 NodeODM /task/new，派送拼圖任務並取得回傳之任務 UUID。"""
+        ...
+
+    async def init_task_upload(
+        self,
+        name: str | None = None,
+        options: list[dict[str, Any]] | None = None,
+        timeout: float = 30.0,
+    ) -> str:
+        """向 NodeODM /task/new/init 初始化分批上傳任務並取得任務 UUID。"""
+        ...
+
+    async def upload_task_files(
+        self,
+        task_id: str,
+        files: list[UploadImage],
+        timeout: float = 300.0,
+    ) -> None:
+        """向 NodeODM /task/new/upload/{uuid} 上傳單批航拍影像。"""
+        ...
+
+    async def commit_task_upload(
+        self,
+        task_id: str,
+        timeout: float = 60.0,
+    ) -> str:
+        """向 NodeODM /task/new/commit/{uuid} 提交已上傳完成的任務。"""
         ...
 
     async def get_task_info(

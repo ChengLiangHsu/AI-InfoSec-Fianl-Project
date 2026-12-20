@@ -20,7 +20,7 @@ import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import exifr from 'exifr'
-import { getUploadError, uploadLimits } from '@/lib/visitorSession'
+import { getUploadError, splitUploadBatches, uploadLimits } from '@/lib/visitorSession'
 
 interface Project {
   id: string
@@ -46,6 +46,9 @@ const emit = defineEmits<{
 const isDragging = ref(false)
 const isParsingExif = ref(false)
 const isUploading = ref(false)
+const uploadStage = ref<'idle' | 'init' | 'uploading' | 'committing'>('idle')
+const uploadedCount = ref(0)
+const uploadTotal = ref(0)
 const abortController = ref<AbortController | null>(null)
 const selectedFiles = ref<UploadFileItem[]>([])
 const projectName = ref('')
@@ -53,7 +56,25 @@ const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const totalFileSizeStr = computed(() => {
   const bytes = selectedFiles.value.reduce((acc, f) => acc + f.file.size, 0)
-  return (bytes / 1024 / 1024).toFixed(2) + ' MB'
+  const mb = bytes / 1024 / 1024
+  if (mb >= 1024) {
+    return (mb / 1024).toFixed(2) + ' GB'
+  }
+  return mb.toFixed(2) + ' MB'
+})
+
+const uploadProgressPct = computed(() => {
+  if (uploadTotal.value <= 0) return 0
+  return Math.min(100, Math.round((uploadedCount.value / uploadTotal.value) * 100))
+})
+
+const uploadStatusText = computed(() => {
+  if (uploadStage.value === 'init') return '正在建立上傳工作階段...'
+  if (uploadStage.value === 'committing') return '正在啟動拼接任務...'
+  if (uploadStage.value === 'uploading') {
+    return `正在上傳照片 (${uploadedCount.value} / ${uploadTotal.value} 張，${uploadProgressPct.value}%)...`
+  }
+  return '開始航拍正射拼接'
 })
 
 const gpsValidCount = computed(() => {
@@ -85,31 +106,41 @@ async function processIncomingFiles(files: File[]) {
 
   isParsingExif.value = true
   try {
-    for (const file of files) {
-      let lat: number | undefined
-      let lng: number | undefined
-      let hasGps = false
+    const parsedItems: UploadFileItem[] = []
+    const chunkSize = 16
+    for (let i = 0; i < files.length; i += chunkSize) {
+      const slice = files.slice(i, i + chunkSize)
+      const chunkResults = await Promise.all(
+        slice.map(async (file): Promise<UploadFileItem> => {
+          let lat: number | undefined
+          let lng: number | undefined
+          let hasGps = false
 
-      try {
-        const gps = await exifr.gps(file)
-        if (gps && typeof gps.latitude === 'number' && typeof gps.longitude === 'number') {
-          lat = Number(gps.latitude.toFixed(6))
-          lng = Number(gps.longitude.toFixed(6))
-          hasGps = true
-        }
-      } catch (err) {
-        console.warn('GPS extraction failed for', file.name, err)
-      }
+          try {
+            const gps = await exifr.gps(file)
+            if (gps && typeof gps.latitude === 'number' && typeof gps.longitude === 'number') {
+              lat = Number(gps.latitude.toFixed(6))
+              lng = Number(gps.longitude.toFixed(6))
+              hasGps = true
+            }
+          } catch (err) {
+            console.warn('GPS extraction failed for', file.name, err)
+          }
 
-      selectedFiles.value.push({
-        file,
-        name: file.name,
-        sizeStr: (file.size / 1024 / 1024).toFixed(2) + ' MB',
-        latitude: lat,
-        longitude: lng,
-        hasGps,
-      })
+          return {
+            file,
+            name: file.name,
+            sizeStr: (file.size / 1024 / 1024).toFixed(2) + ' MB',
+            latitude: lat,
+            longitude: lng,
+            hasGps,
+          }
+        }),
+      )
+      parsedItems.push(...chunkResults)
     }
+
+    selectedFiles.value = [...selectedFiles.value, ...parsedItems]
 
     if (!projectName.value) {
       projectName.value = generateDefaultProjectName()
@@ -176,51 +207,113 @@ function handleCancelUpload() {
   isUploading.value = false
 }
 
+async function cleanupUploadSession(uploadId: string | null) {
+  if (!uploadId) return
+  try {
+    await fetch(`/api/task/odm-task/upload/${encodeURIComponent(uploadId)}`, {
+      method: 'DELETE',
+    })
+  } catch (cleanupErr) {
+    console.warn('Failed to clean up upload session:', cleanupErr)
+  }
+}
+
 async function handleStartOdmTask() {
   if (selectedFiles.value.length === 0) {
     alert('請先拖入或選取空拍照片')
     return
   }
 
-  const uploadError = getUploadError(selectedFiles.value.map(item => item.file))
+  const filesToUpload = selectedFiles.value.map((item) => item.file)
+  const uploadError = getUploadError(filesToUpload)
   if (uploadError) {
     alert(uploadError)
     return
   }
 
   isUploading.value = true
+  uploadStage.value = 'init'
+  uploadedCount.value = 0
+  uploadTotal.value = filesToUpload.length
   abortController.value = new AbortController()
+  const signal = abortController.value.signal
   const currentName = projectName.value.trim() || generateDefaultProjectName()
-  const filesToUpload = selectedFiles.value.map((item) => item.file)
-
-  const formData = new FormData()
-  formData.append('name', currentName)
-  for (const f of filesToUpload) {
-    formData.append('files', f)
-  }
+  const totalBytes = filesToUpload.reduce((sum, f) => sum + f.size, 0)
+  let uploadId: string | null = null
 
   try {
-    const res = await fetch('/api/task/odm-task', {
+    const initRes = await fetch('/api/task/odm-task/init', {
       method: 'POST',
-      body: formData,
-      signal: abortController.value.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: currentName,
+        total_images: filesToUpload.length,
+        total_bytes: totalBytes,
+      }),
+      signal,
     })
-    const data = await res.json().catch(() => null)
-    if (res.ok && data?.result) {
+    const initData = await initRes.json().catch(() => null)
+    if (!initRes.ok || !initData?.result || !initData?.data?.upload_id) {
+      const errMsg = initData?.message || '建立正射拼接任務失敗，請檢查 NodeODM 伺服器狀態'
+      alert(errMsg)
+      return
+    }
+    uploadId = String(initData.data.upload_id)
+
+    uploadStage.value = 'uploading'
+    const batches = splitUploadBatches(filesToUpload)
+    for (const batch of batches) {
+      const formData = new FormData()
+      for (const f of batch) {
+        formData.append('files', f)
+      }
+      const uploadRes = await fetch(
+        `/api/task/odm-task/upload/${encodeURIComponent(uploadId)}`,
+        {
+          method: 'POST',
+          body: formData,
+          signal,
+        },
+      )
+      const uploadData = await uploadRes.json().catch(() => null)
+      if (!uploadRes.ok || !uploadData?.result) {
+        await cleanupUploadSession(uploadId)
+        uploadId = null
+        const errMsg = uploadData?.message || '上傳照片批次失敗，請稍後重試'
+        alert(errMsg)
+        return
+      }
+      uploadedCount.value += batch.length
+    }
+
+    uploadStage.value = 'committing'
+    const commitRes = await fetch(
+      `/api/task/odm-task/commit/${encodeURIComponent(uploadId)}`,
+      {
+        method: 'POST',
+        signal,
+      },
+    )
+    const commitData = await commitRes.json().catch(() => null)
+    if (commitRes.ok && commitData?.result) {
       const newProj: Project = {
-        id: data.data.id,
+        id: commitData.data.id,
         name: currentName,
         images: filesToUpload.length,
         progress: 0,
         fileNames: filesToUpload.map((f) => f.name),
       }
+      uploadId = null
       clearFiles()
       emit('projectCreated', newProj)
     } else {
-      const errMsg = data?.message || '建立正射拼接任務失敗，請檢查 NodeODM 伺服器狀態'
+      await cleanupUploadSession(uploadId)
+      uploadId = null
+      const errMsg = commitData?.message || '建立正射拼接任務失敗，請檢查 NodeODM 伺服器狀態'
       alert(errMsg)
     }
   } catch (err: any) {
+    await cleanupUploadSession(uploadId)
     if (err?.name === 'AbortError') {
       console.log('Upload aborted by user')
       return
@@ -229,6 +322,9 @@ async function handleStartOdmTask() {
     alert('上傳連線失敗，請確認後端與 NodeODM 服務狀態')
   } finally {
     isUploading.value = false
+    uploadStage.value = 'idle'
+    uploadedCount.value = 0
+    uploadTotal.value = 0
     abortController.value = null
   }
 }
@@ -377,6 +473,24 @@ async function handleStartOdmTask() {
           </div>
         </div>
 
+        <!-- 上傳進度條 -->
+        <div
+          v-if="isUploading"
+          class="space-y-1.5 rounded-xl border border-primary/20 bg-primary/5 px-4 py-3"
+          data-testid="upload-progress"
+        >
+          <div class="flex items-center justify-between text-xs sm:text-sm font-medium text-foreground">
+            <span>{{ uploadStatusText }}</span>
+            <span class="tabular-nums text-primary font-semibold">{{ uploadProgressPct }}%</span>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-primary/15">
+            <div
+              class="h-full rounded-full bg-primary transition-all duration-300"
+              :style="{ width: `${uploadStage === 'committing' ? 100 : uploadProgressPct}%` }"
+            />
+          </div>
+        </div>
+
         <!-- 專案設定與提交列 -->
         <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 pt-3 border-t">
           <div class="flex flex-1 items-center gap-3">
@@ -402,7 +516,7 @@ async function handleStartOdmTask() {
             >
               <Spinner v-if="isUploading" class="size-4 animate-spin" />
               <Sparkles v-else class="size-4" />
-              <span>{{ isUploading ? '正在派送拼接任務...' : '開始航拍正射拼接' }}</span>
+              <span>{{ isUploading ? uploadStatusText : '開始航拍正射拼接' }}</span>
             </Button>
 
             <Button

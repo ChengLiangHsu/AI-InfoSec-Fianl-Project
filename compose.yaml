@@ -23,9 +23,9 @@ services:
       GOOGLE_API_KEY: ${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}
       PYDANTIC_AI_MODEL: ${PYDANTIC_AI_MODEL:-google:models/gemini-4-hydrogen}
       LOGFIRE_TOKEN: ${LOGFIRE_TOKEN:-}
-      MAX_IMAGES: ${MAX_IMAGES:-100}
+      MAX_IMAGES: ${MAX_IMAGES:-500}
       MAX_IMAGE_BYTES: ${MAX_IMAGE_BYTES:-26214400}
-      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-1073741824}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-6442450944}
       MAX_ACTIVE_TASKS: ${MAX_ACTIVE_TASKS:-3}
       MAX_CHAT_REQUESTS_PER_DAY: ${MAX_CHAT_REQUESTS_PER_DAY:-100}
       ODM_MAX_CONCURRENCY: ${ODM_MAX_CONCURRENCY:-3}
@@ -45,6 +45,10 @@ services:
       retries: 3
       start_period: 30s
     mem_limit: 4g
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     logging: *logging
 
   nodeodm:
@@ -61,6 +65,10 @@ services:
       start_period: 60s
     cpus: 3
     mem_limit: 24g
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     logging: *logging
 
   caddy:

@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
+import time
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
@@ -17,12 +18,13 @@ from sqlmodel import Session
 from src.agents import ChatDeps, agent, scenario_agent, spectral_agent
 from src.agents.pydantic_agent import _normalize_interview_question
 from src.agents.patrol import interpret_crop
+from src.config import MAX_IMAGES, MAX_UPLOAD_BYTES
 from src.controllers.dependencies import (
     get_task_repo,
     get_task_usecase,
 )
 from src.controllers.limits import SUBMISSION_LOCK, consume_chat_quota
-from src.controllers.uploads import prepare_uploads
+from src.controllers.uploads import prepare_upload_batch, prepare_uploads
 from src.entities.task import ModelMessageResponse, Task, Version
 from src.database import get_session
 from src.presenter.response_wrapper import success_response
@@ -86,6 +88,39 @@ class RegionStatisticsPayload(BaseModel):
 
 class UpdateScenarioPayload(BaseModel):
     scenario: dict[str, Any] = Field(default_factory=dict)
+
+
+class InitOdmTaskPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    total_images: int = Field(ge=1)
+    total_bytes: int = Field(ge=1)
+
+
+@dataclass
+class _PendingUploadSession:
+    task_id: str
+    name: str
+    expected_images: int
+    uploaded_images: int = 0
+    uploaded_bytes: int = 0
+    created_at: float = field(default_factory=time.monotonic)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+_UPLOAD_SESSION_TTL_SECONDS = 7200.0
+_UPLOAD_SESSIONS: dict[str, _PendingUploadSession] = {}
+
+
+def _prune_expired_upload_sessions() -> None:
+    """移除超過 TTL 的分批上傳工作階段暫存紀錄。"""
+    now = time.monotonic()
+    expired = [
+        key
+        for key, session in _UPLOAD_SESSIONS.items()
+        if now - session.created_at > _UPLOAD_SESSION_TTL_SECONDS
+    ]
+    for key in expired:
+        _UPLOAD_SESSIONS.pop(key, None)
 
 
 # ============================================================================
@@ -316,6 +351,99 @@ async def create_odm_task(
     async with SUBMISSION_LOCK:
         task = await usecase.create_task(name=name, files=files_payload)
     return success_response(data={"id": task.id, "name": task.name})
+
+
+@router.post("/odm-task/init")
+async def init_odm_task_upload(
+    payload: InitOdmTaskPayload,
+    usecase: TaskUseCase = Depends(get_task_usecase),
+) -> JSONResponse:
+    """初始化分批上傳任務：檢查張數與容量上限並向 NodeODM 取得暫存 UUID。"""
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(400, "任務名稱不得為空")
+    if payload.total_images > MAX_IMAGES:
+        raise HTTPException(400, f"每個任務需要 1 至 {MAX_IMAGES} 張照片")
+    if payload.total_bytes > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            413, f"每個任務上傳總量不得超過 {MAX_UPLOAD_BYTES // 1024 // 1024} MiB"
+        )
+
+    _prune_expired_upload_sessions()
+    async with SUBMISSION_LOCK:
+        task_id = await usecase.init_chunked_task(name=clean_name)
+    _UPLOAD_SESSIONS[task_id] = _PendingUploadSession(
+        task_id=task_id,
+        name=clean_name,
+        expected_images=payload.total_images,
+    )
+    return success_response(data={"upload_id": task_id, "name": clean_name})
+
+
+@router.post("/odm-task/upload/{upload_id}")
+async def upload_odm_task_batch(
+    upload_id: str,
+    files: list[UploadFile] = File(...),
+    usecase: TaskUseCase = Depends(get_task_usecase),
+) -> JSONResponse:
+    """上傳單批已驗證航拍影像至 NodeODM 分批上傳工作階段。"""
+    _prune_expired_upload_sessions()
+    session = _UPLOAD_SESSIONS.get(upload_id)
+    if session is None:
+        raise HTTPException(404, "找不到對應的上傳工作階段或已過期")
+
+    async with session.lock:
+        if _UPLOAD_SESSIONS.get(upload_id) is not session:
+            raise HTTPException(404, "找不到對應的上傳工作階段或已過期")
+        remaining_images = MAX_IMAGES - session.uploaded_images
+        remaining_bytes = MAX_UPLOAD_BYTES - session.uploaded_bytes
+        files_payload = await prepare_upload_batch(
+            files,
+            remaining_images=remaining_images,
+            remaining_bytes=remaining_bytes,
+        )
+        await usecase.upload_chunked_task_files(upload_id, files_payload)
+        session.uploaded_images += len(files_payload)
+        session.uploaded_bytes += sum(item.size for item in files_payload)
+        return success_response(
+            data={
+                "uploaded_images": session.uploaded_images,
+                "uploaded_bytes": session.uploaded_bytes,
+            }
+        )
+
+
+@router.post("/odm-task/commit/{upload_id}")
+async def commit_odm_task_upload(
+    upload_id: str,
+    usecase: TaskUseCase = Depends(get_task_usecase),
+) -> JSONResponse:
+    """提交分批上傳任務，開始進行 NodeODM 正射影像拼接。"""
+    _prune_expired_upload_sessions()
+    session = _UPLOAD_SESSIONS.get(upload_id)
+    if session is None:
+        raise HTTPException(404, "找不到對應的上傳工作階段或已過期")
+
+    async with session.lock:
+        if _UPLOAD_SESSIONS.get(upload_id) is not session:
+            raise HTTPException(404, "找不到對應的上傳工作階段或已過期")
+        if session.uploaded_images < 1:
+            raise HTTPException(400, f"每個任務需要 1 至 {MAX_IMAGES} 張照片")
+        async with SUBMISSION_LOCK:
+            task = await usecase.commit_chunked_task(
+                upload_id, session.name, session.uploaded_images
+            )
+        _UPLOAD_SESSIONS.pop(upload_id, None)
+        return success_response(
+            data={"id": task.id, "name": task.name, "images": task.images}
+        )
+
+
+@router.delete("/odm-task/upload/{upload_id}")
+async def cancel_odm_task_upload(upload_id: str) -> JSONResponse:
+    """取消並移除分批上傳工作階段紀錄。"""
+    _UPLOAD_SESSIONS.pop(upload_id, None)
+    return success_response()
 
 
 @router.get("/odm-task-info/{task_id}")
