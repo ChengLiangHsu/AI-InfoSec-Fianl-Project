@@ -226,4 +226,209 @@ describe('plot annotation auto-save', () => {
     expect(savedByProject['proj-a']).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('flags an error and keeps dirty state when server returns fewer plots than submitted', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT' && url === '/api/task/plots/task-mismatch') {
+        const parsed = JSON.parse(String(init.body))
+        // Simulate server silently dropping the 2nd plot
+        return Promise.resolve(new Response(JSON.stringify({ result: true, data: parsed.plots.slice(0, 1) })))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ result: true, data: [] })))
+    }))
+
+    const store = usePlots({ autoSaveDelayMs: 500 })
+    await store.loadPlots('task-mismatch')
+    store.addPlotWithTreatment(TRIANGLE, '', '', true)
+    store.addPlotWithTreatment(TRIANGLE, '處理組A', '800倍', false)
+
+    const ok = await store.savePlots('task-mismatch')
+    expect(ok).toBe(false)
+    expect(store.isDirty.value).toBe(true)
+    expect(store.saveState.value).toBe('error')
+    expect(store.errorMessage.value).toContain('儲存驗證失敗')
+  })
+
+  it('serializes ProjectScenarioCard saves and detects server category count mismatch', async () => {
+    const ProjectScenarioCard = (await import('@/components/ProjectScenarioCard.vue')).default
+    const patchPayloads: any[] = []
+    let resolveFirstPatch!: (res: Response) => void
+    let failCountMismatch = false
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && url === '/api/task/scenario/sc-proj') {
+        const parsed = JSON.parse(String(init.body))
+        patchPayloads.push(parsed.scenario)
+        if (patchPayloads.length === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveFirstPatch = resolve
+          })
+        }
+        const returned = failCountMismatch
+          ? { ...parsed.scenario, categories: parsed.scenario.categories.slice(0, 2) }
+          : parsed.scenario
+        return Promise.resolve(new Response(JSON.stringify({ result: true, data: returned })))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ result: true, data: {} })))
+    }))
+
+    const wrapper = mount(ProjectScenarioCard, {
+      props: {
+        projectId: 'sc-proj',
+        projectName: '測試情境專案',
+        initialScenario: createManualDefaultScenario(),
+      },
+    })
+    await flushPromises()
+
+    // Click "新增組別" -> goes from 2 to 3 groups (starts PATCH #1)
+    const addBtn = wrapper.findAll('button').find((b) => b.text().includes('新增組別'))
+    expect(addBtn).toBeDefined()
+    await addBtn!.trigger('click')
+    await flushPromises()
+    expect(patchPayloads).toHaveLength(1)
+    expect(patchPayloads[0].categories).toHaveLength(3)
+
+    // Add a 4th group while PATCH #1 is still in-flight
+    await addBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('tbody tr')).toHaveLength(4)
+
+    // Resolve PATCH #1 with only 3 categories — must NOT revert the 4th group, and must send PATCH #2 with 4
+    resolveFirstPatch(new Response(JSON.stringify({ result: true, data: patchPayloads[0] })))
+    await flushPromises()
+
+    expect(wrapper.findAll('tbody tr')).toHaveLength(4)
+    expect(patchPayloads).toHaveLength(2)
+    expect(patchPayloads[1].categories).toHaveLength(4)
+    expect(wrapper.get('[data-testid="scenario-autosave-status"]').text()).toContain('共 4 組')
+
+    // Now simulate server returning fewer categories than submitted
+    failCountMismatch = true
+    await addBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="scenario-autosave-status"]').text()).toContain('儲存失敗')
+    expect((wrapper.vm as any).isDirty).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('detects silently altered plot treatment assignment and skips non-dirty blur PATCH', async () => {
+    const ProjectScenarioCard = (await import('@/components/ProjectScenarioCard.vue')).default
+    const patchCalls: any[] = []
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT' && url === '/api/task/plots/task-altered') {
+        const parsed = JSON.parse(String(init.body))
+        // Return same count & plot_number, but drop treatment string on plot 2
+        const tampered = parsed.plots.map((p: any, i: number) => (i === 1 ? { ...p, treatment: '' } : p))
+        return Promise.resolve(new Response(JSON.stringify({ result: true, data: tampered })))
+      }
+      if (init?.method === 'PATCH' && url === '/api/task/scenario/sc-blur') {
+        const parsed = JSON.parse(String(init.body))
+        patchCalls.push(parsed.scenario)
+        if (patchCalls.length === 1) {
+          // Return same category count but swap an id
+          const badCats = parsed.scenario.categories.map((c: any, i: number) =>
+            i === parsed.scenario.categories.length - 1 ? { ...c, id: 'wrong-id' } : c
+          )
+          return Promise.resolve(new Response(JSON.stringify({ result: true, data: { ...parsed.scenario, categories: badCats } })))
+        }
+        return Promise.resolve(new Response(JSON.stringify({ result: true, data: parsed.scenario })))
+      }
+      return Promise.resolve(new Response(JSON.stringify({ result: true, data: [] })))
+    }))
+
+    const store = usePlots({ autoSaveDelayMs: 500 })
+    await store.loadPlots('task-altered')
+    store.addPlotWithTreatment(TRIANGLE, '', '', true)
+    store.addPlotWithTreatment(TRIANGLE, '處理組A', '800倍', false)
+    expect(await store.savePlots('task-altered')).toBe(false)
+    expect(store.isDirty.value).toBe(true)
+
+    const wrapper = mount(ProjectScenarioCard, {
+      props: {
+        projectId: 'sc-blur',
+        projectName: '測試',
+        initialScenario: createManualDefaultScenario(),
+      },
+    })
+    await flushPromises()
+
+    // Blur on title input without editing must NOT trigger PATCH
+    const titleInput = wrapper.find('input[placeholder="試驗情境標題"]')
+    await titleInput.trigger('blur')
+    await flushPromises()
+    expect(patchCalls).toHaveLength(0)
+
+    // Adding a group triggers PATCH #1; mismatched category id set fails verification
+    const addBtn = wrapper.findAll('button').find((b) => b.text().includes('新增組別'))!
+    await addBtn.trigger('click')
+    await flushPromises()
+    expect(patchCalls).toHaveLength(1)
+    expect(wrapper.get('[data-testid="scenario-autosave-status"]').text()).toContain('儲存失敗')
+    expect((wrapper.vm as any).isDirty).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('flushes pending Step 2 scenario edits before switching projects', async () => {
+    const projectA = { id: 'sc-a', name: '專案A', progress: 100, images: 10, scenario: createManualDefaultScenario() }
+    const projectB = { id: 'sc-b', name: '專案B', progress: 100, images: 10, scenario: createManualDefaultScenario() }
+    const savedScenarios: Record<string, any> = {}
+
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (init?.method === 'PATCH' && url.includes('/api/task/scenario/')) {
+        const taskId = url.split('/').pop()!
+        const parsed = JSON.parse(String(init.body))
+        savedScenarios[taskId] = parsed.scenario
+        return Promise.resolve(new Response(JSON.stringify({ result: true, data: parsed.scenario })))
+      }
+      const data = url.endsWith('odm-task-formulas') ? [{ id: 'VARI' }]
+        : url.endsWith('odm-task-list') ? [projectA, projectB]
+        : url.includes('/plots/') ? [] : {}
+      return Promise.resolve(new Response(JSON.stringify({ result: true, data })))
+    }))
+
+    const wrapper = mount(App, {
+      global: {
+        stubs: {
+          AppSidebar: true,
+          DroneHomeUpload: true,
+          PlotToolbar: true,
+          PlotCanvasOverlay: { template: '<div />', methods: { redraw() {}, syncCanvasSize() {} } },
+          PlotTreatmentDialog: true,
+          CopyPlotsDialog: true,
+          ScenarioWorkspace: {
+            template: '<div data-testid="mock-scenario-ws" />',
+            props: ['projectId', 'initialScenario'],
+            methods: {
+              async flushScenarioSave() {
+                const id = (this as any).projectId
+                const res = await fetch(`/api/task/scenario/${id}`, {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ scenario: createManualDefaultScenario() }),
+                })
+                return res.ok
+              },
+              hasUnsavedScenario() { return true },
+            },
+          },
+        },
+      },
+    })
+    await flushPromises()
+    wrapper.getComponent(AppSidebar).vm.$emit('update:selectedProject', projectA)
+    await flushPromises()
+    wrapper.getComponent(StepNavigationHUD).vm.$emit('changeStep', 2)
+    await flushPromises()
+
+    // Switch directly to project B while Step 2 has unsaved changes
+    wrapper.getComponent(AppSidebar).vm.$emit('update:selectedProject', projectB)
+    await flushPromises()
+
+    expect(savedScenarios['sc-a']).toBeDefined()
+    wrapper.unmount()
+  })
 })

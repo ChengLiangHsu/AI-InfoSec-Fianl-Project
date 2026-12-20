@@ -32,7 +32,9 @@ import {
   CONTROL_COLOR,
   TREATMENT_PALETTE,
   deriveCategorySummary,
+  isUtf8ByteLengthWithin,
   normalizeScenario,
+  resolveScenarioCategories,
   type DynamicFieldDef,
   type DynamicFieldType,
   type DynamicFieldValue,
@@ -57,9 +59,12 @@ const props = withDefaults(
   }
 )
 
+export type ScenarioSaveState = 'idle' | 'pending' | 'saving' | 'saved' | 'error'
+
 const emit = defineEmits<{
   (e: 'update:scenario', scenario: ScenarioData): void
   (e: 'saved', scenario: ScenarioData): void
+  (e: 'save-state-change', payload: { state: ScenarioSaveState; isDirty: boolean; isSaving: boolean; error: string }): void
 }>()
 
 const scenarioTitle = ref('試驗情境設定')
@@ -71,10 +76,43 @@ const groupFields = ref<DynamicFieldDef[]>([])
 const categories = ref<ScenarioCategoryItem[]>([])
 const recommendedFormulas = ref<string[]>([])
 
-const saveState = ref<'idle' | 'saving' | 'saved' | 'error'>('idle')
+const saveState = ref<ScenarioSaveState>('idle')
 const saveError = ref('')
+const isDirty = ref(false)
+const isSaving = ref(false)
+const dirtyVersion = ref(0)
+const savedVersion = ref(0)
 let saveTimer: ReturnType<typeof setTimeout> | null = null
+let inFlightSave: Promise<boolean> | null = null
+let inFlightProjectId: string | null = null
 let isHydrating = false
+let idCounter = 0
+
+function emitSaveState() {
+  emit('save-state-change', {
+    state: saveState.value,
+    isDirty: isDirty.value,
+    isSaving: isSaving.value,
+    error: saveError.value,
+  })
+}
+
+function clearSaveTimer() {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+}
+
+function markDirtyState() {
+  dirtyVersion.value += 1
+  isDirty.value = true
+  saveError.value = ''
+  if (!isSaving.value) {
+    saveState.value = 'pending'
+  }
+  emitSaveState()
+}
 
 // 新增自訂欄位小面板狀態
 const showAddField = ref(false)
@@ -95,6 +133,7 @@ const scenarioTypeLabel = computed(() => {
 })
 
 function buildPayload(): ScenarioData {
+  const resolvedSummaries = resolveScenarioCategories(categories.value, groupFields.value)
   const mappedCategories = categories.value.map((cat, idx) => {
     if (cat.is_control || idx === 0) {
       return {
@@ -107,7 +146,7 @@ function buildPayload(): ScenarioData {
         dose: '',
       }
     }
-    const summary = deriveCategorySummary(cat, groupFields.value)
+    const summary = resolvedSummaries[idx]
     return {
       id: cat.id || `grp-${idx}`,
       name: summary.label || (cat.name || '').trim() || `處理組 ${idx}`,
@@ -146,16 +185,34 @@ function hydrateFromScenario(raw: ScenarioData | null | undefined) {
     values: { ...(c.values || {}) },
   }))
   recommendedFormulas.value = normalized.recommended_formulas ? [...normalized.recommended_formulas] : []
-  if (raw && Object.keys(raw).length > 0) {
+  if (raw && Object.keys(raw).length > 0 && !isDirty.value && !isSaving.value) {
     saveState.value = 'saved'
+    emitSaveState()
   }
   isHydrating = false
 }
 
 watch(
+  () => props.projectId,
+  () => {
+    clearSaveTimer()
+    dirtyVersion.value = 0
+    savedVersion.value = 0
+    isDirty.value = false
+    saveError.value = ''
+    saveState.value = props.initialScenario && Object.keys(props.initialScenario).length > 0 ? 'saved' : 'idle'
+    emitSaveState()
+    if (props.initialScenario) {
+      hydrateFromScenario(props.initialScenario)
+    }
+  }
+)
+
+watch(
   () => props.initialScenario,
   (newScenario) => {
-    if (!newScenario) return
+    if (!newScenario || isHydrating) return
+    if (isDirty.value || isSaving.value || inFlightSave !== null) return
     const incomingJson = JSON.stringify(normalizeScenario(newScenario))
     const currentJson = JSON.stringify(buildPayload())
     if (incomingJson !== currentJson) {
@@ -165,62 +222,146 @@ watch(
   { immediate: true, deep: true }
 )
 
-async function persistNow() {
-  if (saveTimer) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-  }
-  if (!props.projectId || props.projectId === 'home') return
-  const payload = buildPayload()
-  emit('update:scenario', payload)
+async function persistNow(options: { keepalive?: boolean } = {}): Promise<boolean> {
+  clearSaveTimer()
+  const targetProjectId = props.projectId
+  if (!targetProjectId || targetProjectId === 'home') return true
 
-  saveState.value = 'saving'
-  saveError.value = ''
-  try {
-    const res = await fetch(`/api/task/scenario/${props.projectId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scenario: payload }),
-    })
-    const data = await res.json().catch(() => null)
-    if (res.ok && data?.result) {
-      saveState.value = 'saved'
-      emit('saved', data.data || payload)
-    } else {
-      saveState.value = 'error'
-      saveError.value = data?.message || '自動儲存失敗'
-    }
-  } catch (err) {
-    console.error('自動儲存情境表單錯誤:', err)
-    saveState.value = 'error'
-    saveError.value = '網路連線失敗'
+  if (inFlightSave && inFlightProjectId === targetProjectId) {
+    const prevOk = await inFlightSave
+    if (props.projectId && props.projectId !== targetProjectId) return prevOk
+    if (!isDirty.value) return prevOk
   }
+
+  const runSave = async (): Promise<boolean> => {
+    isSaving.value = true
+    saveState.value = 'saving'
+    saveError.value = ''
+    emitSaveState()
+    try {
+      while (true) {
+        const versionToSave = dirtyVersion.value
+        const payload = buildPayload()
+        emit('update:scenario', payload)
+
+        const bodyText = JSON.stringify({ scenario: payload })
+        const useKeepalive = Boolean(options.keepalive) && isUtf8ByteLengthWithin(bodyText, 60_000)
+        const res = await fetch(`/api/task/scenario/${targetProjectId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: bodyText,
+          ...(useKeepalive ? { keepalive: true } : {}),
+        })
+        const data = await res.json().catch(() => null)
+        if (res.ok && data?.result) {
+          const serverScenario = data.data && typeof data.data === 'object' ? (data.data as ScenarioData) : null
+          const expectedCount = payload.categories.length
+          const serverCats = Array.isArray(serverScenario?.categories) ? serverScenario!.categories : null
+          const actualCount = serverCats ? serverCats.length : -1
+          const expectedIds = new Set(payload.categories.map((c) => c.id || ''))
+          const actualIds = new Set((serverCats || []).map((c) => c?.id || ''))
+          const idsMatch =
+            expectedIds.size === actualIds.size &&
+            Array.from(expectedIds).every((id) => actualIds.has(id))
+          const expectedFieldsCount = Array.isArray(payload.group_fields) ? payload.group_fields.length : 0
+          const actualFieldsCount = Array.isArray(serverScenario?.group_fields) ? serverScenario!.group_fields.length : 0
+          const fieldsMatch = !serverScenario?.group_fields || actualFieldsCount === expectedFieldsCount
+
+          if (!serverScenario || actualCount !== expectedCount || !idsMatch || !fieldsMatch) {
+            if (!props.projectId || props.projectId === targetProjectId) {
+              saveState.value = 'error'
+              saveError.value = `儲存驗證失敗：預期 ${expectedCount} 個組別，伺服器實際回傳 ${actualCount < 0 ? 0 : actualCount} 個`
+              isDirty.value = true
+            }
+            return false
+          }
+
+          if (!props.projectId || props.projectId === targetProjectId) {
+            savedVersion.value = Math.max(savedVersion.value, versionToSave)
+            isDirty.value = dirtyVersion.value > savedVersion.value
+            if (dirtyVersion.value > savedVersion.value) {
+              clearSaveTimer()
+              continue
+            }
+            saveState.value = 'saved'
+            emit('saved', serverScenario)
+          }
+          return true
+        } else {
+          if (!props.projectId || props.projectId === targetProjectId) {
+            saveState.value = 'error'
+            saveError.value = data?.message || '自動儲存失敗'
+            isDirty.value = true
+          }
+          return false
+        }
+      }
+    } catch (err) {
+      console.error('自動儲存情境表單錯誤:', err)
+      if (!props.projectId || props.projectId === targetProjectId) {
+        saveState.value = 'error'
+        saveError.value = '網路連線失敗，請點擊重試'
+        isDirty.value = true
+      }
+      return false
+    } finally {
+      isSaving.value = false
+      inFlightSave = null
+      inFlightProjectId = null
+      emitSaveState()
+    }
+  }
+
+  inFlightProjectId = targetProjectId
+  inFlightSave = runSave()
+  return inFlightSave
+}
+
+async function flushSave(options: { keepalive?: boolean } = {}): Promise<boolean> {
+  clearSaveTimer()
+  if (!props.projectId || props.projectId === 'home') return true
+  if (!isDirty.value && !inFlightSave) return true
+  if (inFlightSave && inFlightProjectId === props.projectId && !isDirty.value) {
+    return inFlightSave
+  }
+  return persistNow(options)
 }
 
 function scheduleAutoSave(immediate = false) {
   if (isHydrating) return
+  markDirtyState()
   const payload = buildPayload()
   emit('update:scenario', payload)
 
-  if (saveTimer) {
-    clearTimeout(saveTimer)
-    saveTimer = null
-  }
+  clearSaveTimer()
   if (immediate) {
-    persistNow()
+    void persistNow()
     return
   }
-  saveState.value = 'saving'
+  saveState.value = 'pending'
+  emitSaveState()
   saveTimer = setTimeout(() => {
-    persistNow()
+    saveTimer = null
+    if (isDirty.value) {
+      void persistNow()
+    }
   }, 600)
 }
 
 onUnmounted(() => {
-  if (saveTimer) {
-    clearTimeout(saveTimer)
-    persistNow()
+  const hadTimer = saveTimer !== null
+  clearSaveTimer()
+  if (hadTimer || isDirty.value) {
+    void flushSave({ keepalive: true })
   }
+})
+
+defineExpose({
+  flushSave,
+  markDirty: markDirtyState,
+  isDirty,
+  isSaving,
+  saveState,
 })
 
 function updateMetadataValue(key: string, val: DynamicFieldValue, immediate = false) {
@@ -238,11 +379,23 @@ function updateCategoryValue(catIdx: number, key: string, val: DynamicFieldValue
     ...(cat.values || {}),
     [key]: val,
   }
-  const summary = deriveCategorySummary(cat, groupFields.value)
+  const summary = deriveCategorySummary({ ...cat, treatment: '' }, groupFields.value)
   cat.name = summary.label
   cat.treatment = summary.treatment
   cat.dose = summary.dose
   scheduleAutoSave(immediate)
+}
+
+function nextDefaultGroupName(): string {
+  const usedNumbers = new Set<number>()
+  for (const cat of categories.value) {
+    if (cat.is_control) continue
+    const match = /^處理組\s+(\d+)$/.exec((cat.name || '').trim())
+    if (match) usedNumbers.add(Number(match[1]))
+  }
+  let n = 1
+  while (usedNumbers.has(n)) n += 1
+  return `處理組 ${n}`
 }
 
 function addCategory() {
@@ -252,9 +405,10 @@ function addCategory() {
   for (const field of groupFields.value) {
     emptyValues[field.key] = field.type === 'boolean' ? false : ''
   }
+  idCounter += 1
   categories.value.push({
-    id: `grp-${Date.now().toString(36)}`,
-    name: `處理組 ${treatmentCount + 1}`,
+    id: `grp-${Date.now().toString(36)}-${idCounter}`,
+    name: nextDefaultGroupName(),
     color: nextColor,
     is_control: false,
     values: emptyValues,
@@ -330,7 +484,7 @@ function removeGroupField(fieldIdx: number) {
             placeholder="試驗情境標題"
             class="h-8 text-sm font-semibold px-2 max-w-xs border-transparent hover:border-border focus-visible:border-ring bg-transparent"
             @input="scheduleAutoSave(false)"
-            @blur="persistNow"
+            @blur="() => void flushSave()"
           />
           <Badge variant="secondary" class="text-[11px] shrink-0">
             {{ scenarioTypeLabel }}
@@ -341,31 +495,61 @@ function removeGroupField(fieldIdx: number) {
           <!-- 即時自動存檔狀態 -->
           <Badge
             v-if="saveState === 'saving'"
+            data-testid="scenario-autosave-status"
             variant="outline"
             class="text-amber-300 border-amber-400/40 bg-amber-950/40 text-[11px] py-0.5 gap-1"
           >
             <Spinner class="size-3 animate-spin" />
             自動儲存中...
           </Badge>
+          <button
+            v-else-if="saveState === 'pending'"
+            type="button"
+            data-testid="scenario-autosave-status"
+            class="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium text-amber-200 cursor-pointer hover:bg-amber-950/50"
+            @click="() => void flushSave()"
+          >
+            待自動儲存（點擊立即儲存）
+          </button>
           <Badge
             v-else-if="saveState === 'saved'"
+            data-testid="scenario-autosave-status"
             variant="outline"
             class="text-emerald-300 border-emerald-400/40 bg-emerald-950/40 text-[11px] py-0.5 gap-1"
           >
             <CheckCircle2 class="size-3" />
-            已自動儲存
+            已自動儲存（共 {{ categories.length }} 組）
           </Badge>
           <button
             v-else-if="saveState === 'error'"
             type="button"
+            data-testid="scenario-autosave-status"
             class="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive cursor-pointer hover:bg-destructive/20"
             :title="saveError"
-            @click="persistNow"
+            @click="() => void flushSave()"
           >
             <AlertCircle class="size-3" />
             儲存失敗（點擊重試）
           </button>
         </div>
+      </div>
+
+      <div
+        v-if="saveState === 'error' && saveError"
+        role="alert"
+        class="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive"
+      >
+        <span class="flex items-center gap-1.5 min-w-0">
+          <AlertCircle class="size-3.5 shrink-0" />
+          <span class="truncate">{{ saveError }}</span>
+        </span>
+        <button
+          type="button"
+          class="shrink-0 underline font-medium cursor-pointer"
+          @click="() => void flushSave()"
+        >
+          立即重試
+        </button>
       </div>
 
       <p v-if="scenarioDescription" class="text-xs text-muted-foreground leading-relaxed px-2">
@@ -437,7 +621,7 @@ function removeGroupField(fieldIdx: number) {
                 class="h-8 text-xs bg-background"
                 :class="field.unit ? 'pr-12' : ''"
                 @update:model-value="updateMetadataValue(field.key, $event === '' ? '' : Number($event), false)"
-                @blur="persistNow"
+                @blur="() => void flushSave()"
               />
               <span
                 v-if="field.unit"
@@ -466,7 +650,7 @@ function removeGroupField(fieldIdx: number) {
               :placeholder="field.placeholder || `輸入${field.label}`"
               class="h-8 text-xs bg-background"
               @update:model-value="updateMetadataValue(field.key, $event as string, false)"
-              @blur="persistNow"
+              @blur="() => void flushSave()"
             />
           </div>
         </div>
@@ -612,7 +796,7 @@ function removeGroupField(fieldIdx: number) {
                         aria-label="選擇組別代表顏色"
                         class="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
                         @input="scheduleAutoSave(false)"
-                        @change="persistNow"
+                        @change="() => void flushSave()"
                       />
                     </label>
                   </div>
@@ -676,7 +860,7 @@ function removeGroupField(fieldIdx: number) {
                         class="h-7 text-xs px-2 bg-background"
                         :class="field.unit ? 'pr-10' : ''"
                         @update:model-value="updateCategoryValue(idx, field.key, $event === '' ? '' : Number($event), false)"
-                        @blur="persistNow"
+                        @blur="() => void flushSave()"
                       />
                       <span
                         v-if="field.unit"
@@ -703,7 +887,7 @@ function removeGroupField(fieldIdx: number) {
                       :placeholder="field.placeholder || field.label"
                       class="h-7 text-xs px-2 bg-background"
                       @update:model-value="updateCategoryValue(idx, field.key, $event as string, false)"
-                      @blur="persistNow"
+                      @blur="() => void flushSave()"
                     />
                   </td>
                 </template>

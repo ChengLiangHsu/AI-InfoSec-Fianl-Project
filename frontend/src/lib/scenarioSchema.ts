@@ -273,6 +273,192 @@ export function normalizeRecommendedFormulas(raw: unknown): string[] {
   return result
 }
 
+export interface ResolvedCategorySummary {
+  label: string
+  treatment: string
+  dose: string
+  details: CategoryDetailItem[]
+}
+
+function isUtf8ByteLengthWithin(text: string, maxBytes: number): boolean {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).length <= maxBytes
+  }
+  return text.length * 3 <= maxBytes
+}
+
+export { isUtf8ByteLengthWithin }
+
+function buildExtraFields(
+  categories: ScenarioCategoryItem[],
+  groupFields: DynamicFieldDef[],
+  excludedKeys: Set<string>
+): DynamicFieldDef[] {
+  const fields: DynamicFieldDef[] = groupFields.filter((f) => !excludedKeys.has(f.key))
+  const seenKeys = new Set<string>([...excludedKeys, ...fields.map((f) => f.key)])
+  const extraKeys = new Set<string>()
+  for (const cat of categories) {
+    if (cat.is_control || !cat.values || typeof cat.values !== 'object') continue
+    for (const k of Object.keys(cat.values)) {
+      if (!seenKeys.has(k)) extraKeys.add(k)
+    }
+  }
+  for (const k of Array.from(extraKeys).sort()) {
+    fields.push({ key: k, label: k, type: 'text' })
+  }
+  return fields
+}
+
+function appendUniqueSuffix(base: string, suffix: string): string {
+  const trimmedBase = base.trim()
+  const trimmedSuffix = suffix.trim()
+  if (!trimmedSuffix) return trimmedBase
+  if (!trimmedBase) return trimmedSuffix
+  if (trimmedBase === trimmedSuffix || trimmedBase.endsWith(` · ${trimmedSuffix}`)) {
+    return trimmedBase
+  }
+  return `${trimmedBase} · ${trimmedSuffix}`
+}
+
+function applyResolvedSummary(
+  base: ResolvedCategorySummary,
+  nextTreatment: string
+): ResolvedCategorySummary {
+  const doseText = base.dose.trim()
+  const parts = [nextTreatment, doseText].filter(Boolean)
+  return {
+    ...base,
+    treatment: nextTreatment,
+    label: parts.length > 0 ? parts.join(' ') : base.label,
+  }
+}
+
+export function resolveScenarioCategories(
+  categories: ScenarioCategoryItem[],
+  groupFields: DynamicFieldDef[] = [],
+  targetName = ''
+): ResolvedCategorySummary[] {
+  const doseField = groupFields.find(isDoseLikeField)
+  const primaryField = groupFields.find((f) => f !== doseField)
+  const excludedKeys = new Set<string>(
+    [primaryField?.key, doseField?.key].filter((k): k is string => Boolean(k))
+  )
+
+  const baseSummaries: ResolvedCategorySummary[] = categories.map((cat) => {
+    if (cat.is_control) {
+      return deriveCategorySummary(cat, groupFields)
+    }
+    const vals = cat.values && typeof cat.values === 'object' ? cat.values : {}
+    const hasPrimaryVal = primaryField
+      ? formatDynamicFieldValue(vals[primaryField.key], primaryField) !== ''
+      : false
+    const hasDoseVal = doseField
+      ? formatDynamicFieldValue(vals[doseField.key], doseField) !== ''
+      : false
+    // Avoid recycling stale previously-disambiguated cat.treatment when v2 values exist
+    const fallbackTreatment =
+      groupFields.length > 0 && (hasPrimaryVal || hasDoseVal || Object.keys(vals).length > 0)
+        ? ''
+        : (cat.treatment || targetName || '')
+    return deriveCategorySummary(
+      {
+        ...cat,
+        treatment: fallbackTreatment,
+      },
+      groupFields
+    )
+  })
+
+  const extraFields = buildExtraFields(categories, groupFields, excludedKeys)
+
+  const makeKey = (s: ResolvedCategorySummary) => `${s.treatment.trim()}::${s.dose.trim()}`
+
+  const disambiguateBucket = (indices: number[], allowNumericFallback: boolean, allUsedKeys: Set<string>) => {
+    const distinguishingFields = extraFields.filter((field) => {
+      const uniqueVals = new Set(
+        indices.map((idx) =>
+          formatDynamicFieldValue((categories[idx].values || {})[field.key], field)
+        )
+      )
+      return uniqueVals.size > 1
+    })
+
+    const nextTreatments = indices.map((idx) => {
+      const vals = categories[idx].values || {}
+      let nextTrt = baseSummaries[idx].treatment.trim()
+      if (distinguishingFields.length > 0) {
+        const suffixParts = distinguishingFields.map((field) => {
+          const formatted = formatDynamicFieldValue(vals[field.key], field)
+          return formatted || `${field.label}未填`
+        })
+        nextTrt = appendUniqueSuffix(nextTrt, suffixParts.join(' · '))
+      }
+      return nextTrt
+    })
+
+    if (allowNumericFallback) {
+      const bucketUsed = new Set<string>()
+      indices.forEach((idx, pos) => {
+        const doseText = baseSummaries[idx].dose.trim()
+        let nextTrt = nextTreatments[pos]
+        const candidateKey = `${nextTrt}::${doseText}`
+        const collidesInBucket = bucketUsed.has(candidateKey)
+        const collidesGlobally =
+          allUsedKeys.has(candidateKey) && candidateKey !== makeKey(baseSummaries[idx])
+        if (collidesInBucket || collidesGlobally) {
+          let tagIdx = pos + 1
+          let tagged = nextTrt ? `${nextTrt} (#${tagIdx})` : `(#${tagIdx})`
+          while (bucketUsed.has(`${tagged}::${doseText}`) || allUsedKeys.has(`${tagged}::${doseText}`)) {
+            tagIdx += 1
+            tagged = nextTrt ? `${nextTrt} (#${tagIdx})` : `(#${tagIdx})`
+          }
+          nextTrt = tagged
+        }
+        bucketUsed.add(`${nextTrt}::${doseText}`)
+        allUsedKeys.add(`${nextTrt}::${doseText}`)
+        baseSummaries[idx] = applyResolvedSummary(baseSummaries[idx], nextTrt)
+      })
+    } else {
+      indices.forEach((idx, pos) => {
+        baseSummaries[idx] = applyResolvedSummary(baseSummaries[idx], nextTreatments[pos])
+      })
+    }
+  }
+
+  // Pass 1: Disambiguate rows sharing the same base (treatment, dose) using extra fields.
+  const baseBuckets = new Map<string, number[]>()
+  categories.forEach((cat, idx) => {
+    if (cat.is_control) return
+    const k = makeKey(baseSummaries[idx])
+    const list = baseBuckets.get(k)
+    if (list) list.push(idx)
+    else baseBuckets.set(k, [idx])
+  })
+  for (const indices of baseBuckets.values()) {
+    if (indices.length > 1) {
+      disambiguateBucket(indices, false, new Set())
+    }
+  }
+
+  // Pass 2: Guarantee global uniqueness (handles second-order collisions and identical rows).
+  const globalBuckets = new Map<string, number[]>()
+  categories.forEach((cat, idx) => {
+    if (cat.is_control) return
+    const k = makeKey(baseSummaries[idx])
+    const list = globalBuckets.get(k)
+    if (list) list.push(idx)
+    else globalBuckets.set(k, [idx])
+  })
+  const allKeys = new Set<string>(globalBuckets.keys())
+  for (const indices of globalBuckets.values()) {
+    if (indices.length > 1) {
+      disambiguateBucket(indices, true, allKeys)
+    }
+  }
+
+  return baseSummaries
+}
+
 export function normalizeScenario(raw: ScenarioData | Record<string, unknown> | null | undefined): ScenarioData {
   if (!raw || typeof raw !== 'object' || Object.keys(raw).length === 0) {
     return createManualDefaultScenario()
@@ -357,11 +543,20 @@ export function normalizeScenario(raw: ScenarioData | Record<string, unknown> | 
       treatment: cat.treatment || '',
       dose: cat.dose || '',
     }
-    const summary = deriveCategorySummary(baseCat, groupFields)
-    baseCat.name = summary.label || baseCat.name || `處理組 ${idx + 1}`
-    baseCat.treatment = summary.treatment
-    baseCat.dose = summary.dose
     normalizedCategories.push(baseCat)
+  })
+
+  const resolvedSummaries = resolveScenarioCategories(
+    normalizedCategories,
+    groupFields,
+    defaultTarget
+  )
+  normalizedCategories.forEach((cat, idx) => {
+    if (cat.is_control) return
+    const summary = resolvedSummaries[idx]
+    cat.name = summary.label || cat.name || `處理組 ${idx}`
+    cat.treatment = summary.treatment
+    cat.dose = summary.dose
   })
 
   const recommendedFormulas = normalizeRecommendedFormulas(data.recommended_formulas)

@@ -200,6 +200,8 @@ function handleClearAllPlots() {
 const drawTool = ref<'rect' | 'polygon' | 'eraser'>('rect')
 
 const plotCanvasOverlayRef = ref<InstanceType<typeof PlotCanvasOverlay> | null>(null)
+const scenarioWorkspaceRef = ref<InstanceType<typeof ScenarioWorkspace> | null>(null)
+const scenarioHasUnsaved = ref(false)
 const orthoContainerRef = ref<HTMLDivElement | null>(null)
 const viewportRef = ref<HTMLDivElement | null>(null)
 const imageRef = ref<HTMLImageElement | null>(null)
@@ -503,6 +505,17 @@ async function ensurePlotsSavedBeforeLeave(confirmMessage: string): Promise<bool
   return true
 }
 
+async function ensureScenarioSavedBeforeLeave(confirmMessage: string): Promise<boolean> {
+  if (!selectedProject.value?.id) return true
+  if (currentStep.value === 2 && typeof scenarioWorkspaceRef.value?.flushScenarioSave === 'function') {
+    const saved = await scenarioWorkspaceRef.value.flushScenarioSave()
+    if (!saved) {
+      return window.confirm(confirmMessage)
+    }
+  }
+  return true
+}
+
 function resetStepFormula(targetStep: 1 | 2 | 3 | 4) {
   // 僅步驟 4 啟用光譜指標，離開步驟 4 切換至其他步驟時自動重置為原始 RGB
   if (targetStep !== 4) {
@@ -521,8 +534,28 @@ function canLeavePatrol() {
   return !patrolUnsaved.value || window.confirm('現勘清單尚未複製。離開會清除複查進度，確定離開？')
 }
 
-function selectProject(project: Project | null) {
+let projectSwitchSeq = 0
+
+async function selectProject(project: Project | null) {
   if (project?.id === selectedProject.value?.id || !canLeavePatrol() || !canLeavePreview()) return
+  const seq = ++projectSwitchSeq
+  const currentId = selectedProject.value?.id
+  if (currentId) {
+    if (currentStep.value === 2) {
+      const canLeaveScenario = await ensureScenarioSavedBeforeLeave(
+        '試驗情境表單尚未完成儲存，尚有未儲存的變更，確定要切換專案嗎？'
+      )
+      if (!canLeaveScenario || seq !== projectSwitchSeq) return
+    }
+    if (currentStep.value === 3 && (isDirty.value || isSaving.value)) {
+      const saved = await flushAutoSave(currentId)
+      if (!saved && seq === projectSwitchSeq) {
+        const proceed = window.confirm('小區標註自動儲存失敗，尚有未儲存的變更，確定要切換專案嗎？')
+        if (!proceed) return
+      }
+      if (seq !== projectSwitchSeq) return
+    }
+  }
   selectedProject.value = project
 }
 
@@ -547,6 +580,13 @@ async function handleStepChange(targetStep: 1 | 2 | 3 | 4) {
     return
   }
   if (targetStep === 4) {
+    if (currentStep.value === 2) {
+      const canLeaveScenario = await ensureScenarioSavedBeforeLeave(
+        '試驗情境表單尚未完成儲存，尚有未儲存的變更，確定要切換步驟嗎？'
+      )
+      if (!canLeaveScenario) return
+      setScenario(selectedProject.value?.scenario || null)
+    }
     const projectId = selectedProject.value?.id
     if (!await flushAutoSave(projectId) || isDirty.value) {
       alert('請先儲存小區標註，再開始分析。')
@@ -554,6 +594,13 @@ async function handleStepChange(targetStep: 1 | 2 | 3 | 4) {
     }
     if (projectId === selectedProject.value?.id) enterStep(4)
     return
+  }
+  if (currentStep.value === 2) {
+    const canLeaveScenario = await ensureScenarioSavedBeforeLeave(
+      '試驗情境表單尚未完成儲存，尚有未儲存的變更，確定要切換步驟嗎？'
+    )
+    if (!canLeaveScenario) return
+    setScenario(selectedProject.value?.scenario || null)
   }
   if (currentStep.value === 3) {
     const canLeave = await ensurePlotsSavedBeforeLeave(
@@ -584,6 +631,10 @@ function enterStep(targetStep: 1 | 2 | 3 | 4) {
 
 async function handleGoHome() {
   if (!canLeavePatrol() || !canLeavePreview()) return
+  const canLeaveScenario = await ensureScenarioSavedBeforeLeave(
+    '試驗情境表單尚未完成儲存，是否確定返回主畫面？未儲存的變更將會遺失。'
+  )
+  if (!canLeaveScenario) return
   const canLeave = await ensurePlotsSavedBeforeLeave(
     '小區標註自動儲存失敗，是否確定返回主畫面？未儲存的變更將會遺失。'
   )
@@ -636,18 +687,27 @@ const processingProject = ref<Project | null>(null)
 const uploadList = ref<UploadItem[]>([])
 const currentUploadedFileNames = ref<string[]>([])
 
-function onScenarioUpdated(scenario: ScenarioData) {
-  if (selectedProject.value) {
-    selectedProject.value.scenario = scenario
+function syncScenarioToProjects(scenario: ScenarioData) {
+  if (!selectedProject.value) return
+  selectedProject.value.scenario = scenario
+  const target = projects.value.find((p) => p.id === selectedProject.value?.id)
+  if (target) {
+    target.scenario = scenario
   }
+}
+
+function onScenarioUpdated(scenario: ScenarioData) {
+  syncScenarioToProjects(scenario)
   setScenario(scenario)
 }
 
 function onScenarioSaved(scenario: ScenarioData) {
-  if (selectedProject.value) {
-    selectedProject.value.scenario = scenario
-  }
+  syncScenarioToProjects(scenario)
   setScenario(scenario)
+}
+
+function onScenarioSaveStateChange(payload: { isDirty: boolean; isSaving: boolean }) {
+  scenarioHasUnsaved.value = Boolean(payload.isDirty || payload.isSaving)
 }
 const isCreatingProject = ref(false)
 const formulas = ref<Formula[]>([])
@@ -761,6 +821,14 @@ function handleBeforeUnload(event: BeforeUnloadEvent) {
     event.preventDefault()
     event.returnValue = ''
   }
+  if (
+    currentStep.value === 2 &&
+    (scenarioHasUnsaved.value || scenarioWorkspaceRef.value?.hasUnsavedScenario?.())
+  ) {
+    void scenarioWorkspaceRef.value?.flushScenarioSave?.({ keepalive: true })
+    event.preventDefault()
+    event.returnValue = ''
+  }
   if (selectedProject.value?.id && (isDirty.value || isSaving.value)) {
     void flushAutoSave(selectedProject.value.id, { keepalive: true })
     event.preventDefault()
@@ -818,9 +886,15 @@ watch(selectedProject, async (newProj, oldProj) => {
   plotsReady.value = false
   patrolUnsaved.value = false
   analysisDialog.value = false
-  if (oldProj?.id && oldProj.id !== newProj?.id && (isDirty.value || isSaving.value)) {
-    await flushAutoSave(oldProj.id)
+  if (oldProj?.id && oldProj.id !== newProj?.id) {
+    if (currentStep.value === 2 && typeof scenarioWorkspaceRef.value?.flushScenarioSave === 'function') {
+      await scenarioWorkspaceRef.value.flushScenarioSave()
+    }
+    if (isDirty.value || isSaving.value) {
+      await flushAutoSave(oldProj.id)
+    }
   }
+  scenarioHasUnsaved.value = false
   currentStep.value = 1
   uploadList.value = []
   selectedFormula.value = 'rgb'
@@ -956,7 +1030,7 @@ watch(selectedProject, async (newProj, oldProj) => {
               class="text-xs text-emerald-300 border-emerald-400/40 bg-emerald-950/40"
             >
               <CheckCircle2 class="size-3.5 mr-1" />
-              已自動儲存
+              已自動儲存（{{ plots.length }} 區）
             </Badge>
             <Badge
               v-if="selectedProject.progress === 100 && currentStep === 4"
@@ -971,6 +1045,7 @@ watch(selectedProject, async (newProj, oldProj) => {
         <!-- 步驟 2：AI 對話式情境引導與多型態動態表單工作區 -->
         <ScenarioWorkspace
           v-if="currentStep === 2"
+          ref="scenarioWorkspaceRef"
           :project-id="selectedProject.id"
           :project-name="selectedProject.name"
           :initial-scenario="selectedProject.scenario"
@@ -978,6 +1053,7 @@ watch(selectedProject, async (newProj, oldProj) => {
           :project-progress="selectedProject.progress"
           @update:scenario="onScenarioUpdated"
           @saved="onScenarioSaved"
+          @save-state-change="onScenarioSaveStateChange"
         />
 
         <!-- 步驟 4：三欄可拖曳光譜分析工作區（左數值｜中代理人｜右光譜正射圖） -->

@@ -17,6 +17,7 @@ export interface TreatmentData {
 }
 
 export interface ExistingTreatment {
+  id?: string
   isControl: boolean
   treatment: string
   dose: string
@@ -113,8 +114,8 @@ function onOpenChange(val: boolean): void {
         </DialogTitle>
         <DialogDescription class="text-xs text-muted-foreground">
           {{ (plotNumbers && plotNumbers.length > 1)
-            ? '點選下方任一組別即可批次套用至所有已選小區。'
-            : '點選下方任一組別即可快速為此小區套用設定。'
+            ? `點選下方任一組別即可批次套用至所有已選小區（共 ${existingTreatments.length} 個組別）。`
+            : `點選下方任一組別即可快速為此小區套用設定（共 ${existingTreatments.length} 個組別）。`
           }}
         </DialogDescription>
       </DialogHeader>
@@ -122,7 +123,7 @@ function onOpenChange(val: boolean): void {
       <div class="flex flex-col gap-2 py-2 max-h-[360px] overflow-y-auto pr-1">
         <button
           v-for="(preset, idx) in existingTreatments"
-          :key="idx"
+          :key="`${preset.id || 'idx'}-${idx}`"
           type="button"
           class="flex flex-col gap-1.5 w-full px-3.5 py-2.5 rounded-lg border text-xs text-left transition-all cursor-pointer select-none group"
           :class="[

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -23,7 +23,7 @@ import {
   PromptInputTextarea,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
-import ProjectScenarioCard from '@/components/ProjectScenarioCard.vue'
+import ProjectScenarioCard, { type ScenarioSaveState } from '@/components/ProjectScenarioCard.vue'
 import ScenarioQuestionCard from '@/components/ScenarioQuestionCard.vue'
 import { useChatAgent, type InterviewQuestion } from '@/lib/useChatAgent'
 import {
@@ -67,6 +67,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:scenario', scenario: ScenarioData): void
   (e: 'saved', scenario: ScenarioData): void
+  (e: 'save-state-change', payload: { state: ScenarioSaveState; isDirty: boolean; isSaving: boolean; error: string }): void
 }>()
 
 const {
@@ -152,6 +153,15 @@ const isThinking = computed(() => {
 const currentScenario = ref<ScenarioData | null>(props.initialScenario ?? null)
 const manualExpanded = ref(false)
 const greetedProjects = ref<Record<string, boolean>>({})
+const scenarioCardRef = ref<InstanceType<typeof ProjectScenarioCard> | null>(null)
+const manualInitError = ref('')
+let manualEditSeq = 0
+let latestCardSaveState: { state: ScenarioSaveState; isDirty: boolean; isSaving: boolean; error: string } = {
+  state: 'idle',
+  isDirty: false,
+  isSaving: false,
+  error: '',
+}
 
 const isSplitMode = computed<boolean>(
   () => manualExpanded.value || hasConfiguredScenario(currentScenario.value)
@@ -312,28 +322,68 @@ watch(
 )
 
 function handleScenarioFromAgent(scenario: ScenarioData) {
+  manualEditSeq += 1
+  manualInitError.value = ''
   currentScenario.value = scenario
   emit('update:scenario', scenario)
   emit('saved', scenario)
 }
 
 function handleCardScenarioUpdated(scenario: ScenarioData) {
+  manualEditSeq += 1
+  manualInitError.value = ''
   currentScenario.value = scenario
   emit('update:scenario', scenario)
 }
 
 function handleCardScenarioSaved(scenario: ScenarioData) {
+  manualInitError.value = ''
   currentScenario.value = scenario
   emit('saved', scenario)
 }
 
+function handleCardSaveStateChange(payload: { state: ScenarioSaveState; isDirty: boolean; isSaving: boolean; error: string }) {
+  latestCardSaveState = payload
+  emit('save-state-change', payload)
+}
+
+async function flushScenarioSave(options: { keepalive?: boolean } = {}): Promise<boolean> {
+  if (scenarioCardRef.value && typeof scenarioCardRef.value.flushSave === 'function') {
+    return scenarioCardRef.value.flushSave(options)
+  }
+  return true
+}
+
+function hasUnsavedScenario(): boolean {
+  if (scenarioCardRef.value && typeof scenarioCardRef.value.isDirty === 'boolean') {
+    return Boolean(scenarioCardRef.value.isDirty || scenarioCardRef.value.isSaving)
+  }
+  return Boolean(latestCardSaveState.isDirty || latestCardSaveState.isSaving)
+}
+
+defineExpose({
+  flushScenarioSave,
+  hasUnsavedScenario,
+})
+
 async function handleManualStart() {
   setActiveQuestion(null, props.projectId)
   const defaultScenario = createManualDefaultScenario()
+  const initSeq = ++manualEditSeq
+  manualInitError.value = ''
   currentScenario.value = defaultScenario
   manualExpanded.value = true
   emit('update:scenario', defaultScenario)
+  await nextTick()
   if (props.projectId && props.projectId !== 'home') {
+    if (scenarioCardRef.value && typeof scenarioCardRef.value.flushSave === 'function') {
+      scenarioCardRef.value.markDirty?.()
+      const ok = await scenarioCardRef.value.flushSave()
+      if (!ok) {
+        manualInitError.value = latestCardSaveState.error || '初始化手動表單儲存失敗，請點擊表單上的重試按鈕。'
+      }
+      return
+    }
     try {
       const res = await fetch(`/api/task/scenario/${props.projectId}`, {
         method: 'PATCH',
@@ -341,13 +391,23 @@ async function handleManualStart() {
         body: JSON.stringify({ scenario: defaultScenario }),
       })
       const data = await res.json().catch(() => null)
-      if (res.ok && data?.data) {
+      if (!res.ok || !data?.result) {
+        manualInitError.value = data?.message || '初始化手動表單儲存失敗，請稍後重試。'
+        return
+      }
+      const returnedCats = Array.isArray(data?.data?.categories) ? data.data.categories : null
+      if (!returnedCats || returnedCats.length !== defaultScenario.categories.length) {
+        manualInitError.value = `初始化表單儲存驗證失敗：預期 ${defaultScenario.categories.length} 個組別，伺服器實際回傳 ${returnedCats ? returnedCats.length : 0} 個。`
+        return
+      }
+      if (manualEditSeq === initSeq) {
         currentScenario.value = data.data
         emit('update:scenario', data.data)
         emit('saved', data.data)
       }
     } catch (err) {
       console.error('初始化手動表單失敗:', err)
+      manualInitError.value = '初始化手動表單網路連線失敗，請檢查連線後重試。'
     }
   }
 }
@@ -595,9 +655,17 @@ const placeholderText = computed(() => {
         <div
           v-if="isSplitMode"
           data-testid="scenario-form-panel"
-          class="w-full flex-1 basis-0 min-w-0 min-h-0 lg:h-full overflow-y-auto pr-0.5"
+          class="w-full flex-1 basis-0 min-w-0 min-h-0 lg:h-full overflow-y-auto pr-0.5 space-y-2"
         >
+          <div
+            v-if="manualInitError"
+            role="alert"
+            class="rounded-lg border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200"
+          >
+            {{ manualInitError }}
+          </div>
           <ProjectScenarioCard
+            ref="scenarioCardRef"
             :project-id="projectId"
             :project-name="projectName"
             :initial-scenario="currentScenario"
@@ -605,6 +673,7 @@ const placeholderText = computed(() => {
             :project-progress="projectProgress"
             @update:scenario="handleCardScenarioUpdated"
             @saved="handleCardScenarioSaved"
+            @save-state-change="handleCardSaveStateChange"
           />
         </div>
       </Transition>

@@ -339,3 +339,179 @@ def test_extract_pending_interview_question_from_history() -> None:
         ]
     )
     assert form_saved is None
+
+
+def test_normalize_scenario_disambiguates_same_treatment_and_dose_by_other_fields() -> None:
+    raw = {
+        "version": 2,
+        "type": "custom",
+        "title": "生物刺激素比較",
+        "group_fields": [
+            {"key": "item", "label": "品項名稱", "type": "text"},
+            {"key": "method", "label": "施用方式", "type": "select", "options": ["葉面噴施", "土壤灌根"]},
+            {"key": "dose", "label": "稀釋倍數", "type": "number", "unit": "倍"},
+            {"key": "date", "label": "處理日期", "type": "date"},
+        ],
+        "categories": [
+            {"id": "ck", "name": "空白對照 (CK)", "is_control": True, "values": {}},
+            {
+                "id": "g1",
+                "name": "生物刺激素(試) 800倍",
+                "color": "#10b981",
+                "is_control": False,
+                "values": {"item": "生物刺激素(試)", "method": "葉面噴施", "dose": 800, "date": ""},
+            },
+            {
+                "id": "g2",
+                "name": "生物刺激素(試) 800倍",
+                "color": "#8b5cf6",
+                "is_control": False,
+                "values": {"item": "生物刺激素(試)", "method": "土壤灌根", "dose": 800, "date": ""},
+            },
+            {
+                "id": "g3",
+                "name": "常規對照藥劑 1000倍",
+                "color": "#f59e0b",
+                "is_control": False,
+                "values": {"item": "常規對照藥劑", "method": "葉面噴施", "dose": 1000, "date": ""},
+            },
+        ],
+    }
+
+    normalized = _normalize_scenario_data(raw)
+    cats = normalized["categories"]
+    assert len(cats) == 4
+    assert "葉面噴施" in cats[1]["treatment"]
+    assert "土壤灌根" in cats[2]["treatment"]
+    assert cats[1]["treatment"] != cats[2]["treatment"]
+    assert cats[3]["treatment"] == "常規對照藥劑"
+
+    # Idempotent
+    normalized_twice = _normalize_scenario_data(normalized)
+    assert normalized_twice["categories"][1]["treatment"] == cats[1]["treatment"]
+    assert normalized_twice["categories"][2]["treatment"] == cats[2]["treatment"]
+
+
+def test_update_plots_and_scenario_verify_persistence() -> None:
+    import pytest
+    from src.usecases.task import TaskUseCase
+
+    class _DroppingTaskPort(_InMemoryTaskPort):
+        def __init__(self, task: Task, drop_plots: bool = False, drop_categories: bool = False) -> None:
+            super().__init__(task)
+            self.drop_plots = drop_plots
+            self.drop_categories = drop_categories
+
+        async def update_plots(self, task_id: str, plots: list[Plot]) -> None:
+            self.task.plots = plots[:-1] if (self.drop_plots and plots) else plots
+
+        async def update_scenario(self, task_id: str, scenario: dict[str, Any]) -> None:
+            if self.drop_categories and isinstance(scenario.get("categories"), list):
+                broken = dict(scenario)
+                broken["categories"] = scenario["categories"][:-1]
+                self.task.scenario = broken
+            else:
+                self.task.scenario = scenario
+
+    task = Task(id="verify-1", name="驗證測試", images=5, progress=100)
+    ok_usecase = TaskUseCase(task_port=_DroppingTaskPort(task), odm_port=None)  # type: ignore[arg-type]
+
+    plots_payload = [
+        {"plot_number": 1, "coords": "[[0.1,0.1],[0.2,0.1],[0.2,0.2]]", "is_control": True},
+        {"plot_number": 2, "coords": "[[0.3,0.1],[0.4,0.1],[0.4,0.2]]", "is_control": False, "treatment": "A", "dose": "800倍"},
+    ]
+    persisted = asyncio.run(ok_usecase.update_plots("verify-1", plots_payload))
+    assert len(persisted) == 2
+
+    drop_plots_uc = TaskUseCase(
+        task_port=_DroppingTaskPort(Task(id="verify-2", name="漏寫測試", images=5, progress=100), drop_plots=True),
+        odm_port=None,  # type: ignore[arg-type]
+    )
+    with pytest.raises(RuntimeError, match="小區儲存驗證失敗"):
+        asyncio.run(drop_plots_uc.update_plots("verify-2", plots_payload))
+
+    scenario_payload = {
+        "version": 2,
+        "type": "custom",
+        "title": "四組測試",
+        "group_fields": [{"key": "item", "label": "品項名稱", "type": "text"}],
+        "categories": [
+            {"id": "ck", "name": "CK", "is_control": True, "values": {}},
+            {"id": "g1", "name": "A", "is_control": False, "values": {"item": "A"}},
+            {"id": "g2", "name": "B", "is_control": False, "values": {"item": "B"}},
+            {"id": "g3", "name": "C", "is_control": False, "values": {"item": "C"}},
+        ],
+    }
+    saved_sc = asyncio.run(ok_usecase.update_scenario("verify-1", scenario_payload))
+    assert len(saved_sc["categories"]) == 4
+
+    drop_sc_uc = TaskUseCase(
+        task_port=_DroppingTaskPort(Task(id="verify-3", name="情境漏寫", images=5, progress=100), drop_categories=True),
+        odm_port=None,  # type: ignore[arg-type]
+    )
+    with pytest.raises(RuntimeError, match="情境表單儲存驗證失敗"):
+        asyncio.run(drop_sc_uc.update_scenario("verify-3", scenario_payload))
+
+
+def test_normalize_scenario_second_order_collision_and_stale_treatment() -> None:
+    # Second-order collision: row 1 disambiguates to "A · 葉面噴施", colliding with row 3's base name
+    collision_raw = {
+        "version": 2,
+        "type": "custom",
+        "title": "二階碰撞測試",
+        "group_fields": [
+            {"key": "item", "label": "品項名稱", "type": "text"},
+            {"key": "method", "label": "施用方式", "type": "select", "options": ["葉面噴施", "土壤灌根", "滴灌"]},
+            {"key": "dose", "label": "稀釋倍數", "type": "number", "unit": "倍"},
+        ],
+        "categories": [
+            {"id": "ck", "name": "CK", "is_control": True, "values": {}},
+            {"id": "g1", "name": "", "color": "#10b981", "is_control": False, "values": {"item": "A", "method": "葉面噴施", "dose": 800}},
+            {"id": "g2", "name": "", "color": "#8b5cf6", "is_control": False, "values": {"item": "A", "method": "土壤灌根", "dose": 800}},
+            {"id": "g3", "name": "", "color": "#f59e0b", "is_control": False, "values": {"item": "A · 葉面噴施", "method": "滴灌", "dose": 800}},
+        ],
+    }
+
+    normalized = _normalize_scenario_data(collision_raw)
+    keys = [(c["treatment"], c["dose"]) for c in normalized["categories"][1:]]
+    assert len(set(keys)) == 3
+    assert "滴灌" in normalized["categories"][3]["treatment"]
+
+    normalized_twice = _normalize_scenario_data(normalized)
+    keys_twice = [(c["treatment"], c["dose"]) for c in normalized_twice["categories"][1:]]
+    assert keys_twice == keys
+
+    # Stale treatment must not persist when primary field is empty and method changes
+    stale_raw = {
+        "version": 2,
+        "type": "custom",
+        "title": "空品項名稱測試",
+        "group_fields": [
+            {"key": "item", "label": "品項名稱", "type": "text"},
+            {"key": "method", "label": "施用方式", "type": "text"},
+            {"key": "dose", "label": "稀釋倍數", "type": "number", "unit": "倍"},
+        ],
+        "categories": [
+            {"id": "ck", "name": "CK", "is_control": True, "values": {}},
+            {
+                "id": "g1",
+                "name": "800倍 · 葉面噴施 800倍",
+                "treatment": "800倍 · 葉面噴施",
+                "dose": "800倍",
+                "is_control": False,
+                "values": {"item": "", "method": "滴灌", "dose": 800},
+            },
+            {
+                "id": "g2",
+                "name": "800倍 · 土壤灌根 800倍",
+                "treatment": "800倍 · 土壤灌根",
+                "dose": "800倍",
+                "is_control": False,
+                "values": {"item": "", "method": "土壤灌根", "dose": 800},
+            },
+        ],
+    }
+    stale_norm = _normalize_scenario_data(stale_raw)
+    assert "滴灌" in stale_norm["categories"][1]["treatment"]
+    assert "葉面噴施" not in stale_norm["categories"][1]["treatment"]
+    assert "土壤灌根" in stale_norm["categories"][2]["treatment"]

@@ -1,6 +1,7 @@
 import { ref, computed, watch } from 'vue'
 import {
-  deriveCategorySummary,
+  isUtf8ByteLengthWithin,
+  resolveScenarioCategories,
   type CategoryDetailItem,
   type DynamicFieldDef,
   type ScenarioCategoryItem,
@@ -28,6 +29,7 @@ export interface ActiveBrush {
 }
 
 export interface ExistingTreatment {
+  id?: string
   isControl: boolean
   treatment: string
   dose: string
@@ -358,33 +360,32 @@ export function usePlots(options: UsePlotsOptions = {}) {
     const map = new Map<string, string>()
     let colorIdx = 0
 
-    // 1. 優先注入專案情境特徵所指定的色彩
+    // 1. 優先注入專案情境特徵所指定的色彩（依所有動態欄位解析區分，避免同名同劑量覆蓋彼此顏色）
     if (currentScenario.value?.categories && currentScenario.value.categories.length > 0) {
       const targetName = currentScenario.value.target || ''
       const groupFields = currentScenario.value.group_fields || []
-      for (const cat of currentScenario.value.categories) {
+      const resolvedSummaries = resolveScenarioCategories(
+        currentScenario.value.categories,
+        groupFields,
+        targetName
+      )
+      currentScenario.value.categories.forEach((cat, idx) => {
         if (cat.is_control) {
           map.set('CK', cat.color || CONTROL_COLOR)
         } else {
-          const summary = deriveCategorySummary(
-            {
-              ...cat,
-              treatment: cat.treatment || targetName || '',
-            },
-            groupFields
-          )
+          const summary = resolvedSummaries[idx]
           const trt = summary.treatment
           const doseName = summary.dose
           if (trt) {
             map.set(`${trt}_${doseName}`, cat.color)
             map.set(`${trt}_${summary.label}`, cat.color)
-            map.set(trt, cat.color)
+            if (!map.has(trt)) map.set(trt, cat.color)
           }
-          if (doseName) map.set(doseName, cat.color)
+          if (doseName && !map.has(doseName)) map.set(doseName, cat.color)
           if (summary.label) map.set(summary.label, cat.color)
-          if (cat.name) map.set(cat.name, cat.color)
+          if (cat.name && !map.has(cat.name)) map.set(cat.name, cat.color)
         }
-      }
+      })
     }
 
     // 2. 小區畫布既有處理組補足
@@ -410,15 +411,21 @@ export function usePlots(options: UsePlotsOptions = {}) {
       currentScenario.value?.categories && currentScenario.value.categories.length > 0
     )
 
-    // 1. 若專案已有表單情境設定，僅列出表單定義之組別
+    // 1. 若專案已有表單情境設定，僅列出表單定義之組別，並依所有動態欄位解析區分避免誤去重
     if (hasScenarioCategories && currentScenario.value?.categories) {
       const targetName = currentScenario.value.target || ''
       const groupFields = currentScenario.value.group_fields || []
-      for (const cat of currentScenario.value.categories) {
+      const resolvedSummaries = resolveScenarioCategories(
+        currentScenario.value.categories,
+        groupFields,
+        targetName
+      )
+      currentScenario.value.categories.forEach((cat, idx) => {
         if (cat.is_control) {
           if (!seen.has('CK')) {
             seen.add('CK')
             list.push({
+              id: cat.id || 'ck',
               isControl: true,
               treatment: '',
               dose: '',
@@ -428,17 +435,28 @@ export function usePlots(options: UsePlotsOptions = {}) {
             })
           }
         } else {
-          const summary = deriveCategorySummary(
-            {
-              ...cat,
-              treatment: cat.treatment || targetName || '',
-            },
-            groupFields
-          )
-          const key = `${summary.treatment.trim()}::${summary.dose.trim()}::${summary.label.trim()}`
+          const summary = resolvedSummaries[idx]
+          const rawValues = cat.values && typeof cat.values === 'object' ? cat.values : {}
+          const allKeys = Array.from(
+            new Set([
+              ...groupFields.map((f) => f.key),
+              ...Object.keys(rawValues),
+            ])
+          ).sort()
+          const fieldSignature = allKeys.map((k) => [k, rawValues[k] ?? null])
+          const key = JSON.stringify([
+            'trt',
+            cat.id || '',
+            summary.treatment.trim(),
+            summary.dose.trim(),
+            summary.label.trim(),
+            cat.color || '',
+            fieldSignature,
+          ])
           if (!seen.has(key)) {
             seen.add(key)
             list.push({
+              id: cat.id,
               isControl: false,
               treatment: summary.treatment,
               dose: summary.dose,
@@ -448,7 +466,7 @@ export function usePlots(options: UsePlotsOptions = {}) {
             })
           }
         }
-      }
+      })
     }
 
     // 確保對照組永遠存在於清單首位
@@ -491,8 +509,8 @@ export function usePlots(options: UsePlotsOptions = {}) {
     const key = `${plot.treatment}_${plot.dose}`
     return (
       treatmentColorMap.value.get(key) ||
-      treatmentColorMap.value.get(plot.dose) ||
       treatmentColorMap.value.get(plot.treatment) ||
+      treatmentColorMap.value.get(plot.dose) ||
       PRESET_COLORS[0]
     )
   }
@@ -561,32 +579,64 @@ export function usePlots(options: UsePlotsOptions = {}) {
       try {
         while (true) {
           const versionToSave = dirtyVersion.value
-          const payload = {
-            plots: plots.value.map((p) => ({
-              plot_number: p.plot_number,
-              coords: p.coords,
-              is_control: p.is_control,
-              treatment: p.treatment,
-              dose: p.dose,
-              metrics: p.metrics || {},
-            })),
-          }
+          const snapshotPlots = plots.value.map((p) => ({
+            plot_number: p.plot_number,
+            coords: p.coords,
+            is_control: p.is_control,
+            treatment: p.treatment,
+            dose: p.dose,
+            metrics: p.metrics || {},
+          }))
+          const expectedNumbers = new Set(snapshotPlots.map((p) => p.plot_number))
+          const bodyText = JSON.stringify({ plots: snapshotPlots })
+          const useKeepalive = Boolean(saveOptions.keepalive) && isUtf8ByteLengthWithin(bodyText, 60_000)
           const res = await fetch(`/api/task/plots/${taskId}`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            ...(saveOptions.keepalive ? { keepalive: true } : {}),
+            body: bodyText,
+            ...(useKeepalive ? { keepalive: true } : {}),
           })
           const json = await res.json().catch(() => ({}))
           if (res.ok && json.result) {
+            const serverPlots = Array.isArray(json.data) ? json.data : null
+            const returnedByNumber = new Map<number, any>()
+            for (const item of serverPlots || []) {
+              if (typeof item?.plot_number === 'number') {
+                returnedByNumber.set(item.plot_number, item)
+              }
+            }
+            const assignmentsMatch = snapshotPlots.every((expected) => {
+              const actual = returnedByNumber.get(expected.plot_number)
+              if (!actual) return false
+              const expCtrl = Boolean(expected.is_control)
+              const actCtrl = Boolean(actual.is_control)
+              if (expCtrl !== actCtrl) return false
+              if (expCtrl) return true
+              return (
+                String(actual.treatment ?? '').trim() === String(expected.treatment ?? '').trim() &&
+                String(actual.dose ?? '').trim() === String(expected.dose ?? '').trim()
+              )
+            })
+            const isVerified =
+              serverPlots !== null &&
+              serverPlots.length === snapshotPlots.length &&
+              returnedByNumber.size === expectedNumbers.size &&
+              assignmentsMatch
+
+            if (!isVerified) {
+              if (!activeTaskId.value || activeTaskId.value === taskId) {
+                errorMessage.value = `儲存驗證失敗：預期 ${snapshotPlots.length} 個小區，伺服器實際回傳 ${serverPlots ? serverPlots.length : 0} 個`
+              }
+              return false
+            }
+
             const isSameTask = !activeTaskId.value || activeTaskId.value === taskId
             if (isSameTask) {
-              if (Array.isArray(json.data)) {
-                mergeServerMetrics(json.data)
-              }
+              mergeServerMetrics(serverPlots)
               savedVersion.value = Math.max(savedVersion.value, versionToSave)
               isDirty.value = dirtyVersion.value > savedVersion.value
               if (dirtyVersion.value > savedVersion.value) {
+                cancelPendingAutoSave()
                 continue
               }
             }

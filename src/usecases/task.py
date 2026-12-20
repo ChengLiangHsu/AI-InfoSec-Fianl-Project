@@ -263,6 +263,135 @@ def _normalize_recommended_formulas(raw_formulas: Any) -> list[str]:
     return result
 
 
+def _append_unique_suffix(base: str, suffix: str) -> str:
+    trimmed_base = base.strip()
+    trimmed_suffix = suffix.strip()
+    if not trimmed_suffix:
+        return trimmed_base
+    if not trimmed_base:
+        return trimmed_suffix
+    if trimmed_base == trimmed_suffix or trimmed_base.endswith(f" · {trimmed_suffix}"):
+        return trimmed_base
+    return f"{trimmed_base} · {trimmed_suffix}"
+
+
+def _build_extra_fields(
+    entries: list[dict[str, Any]],
+    group_fields: list[dict[str, Any]],
+    excluded_keys: set[str],
+) -> list[dict[str, Any]]:
+    fields = [f for f in group_fields if f["key"] not in excluded_keys]
+    seen_keys = set(excluded_keys) | {f["key"] for f in fields}
+    extra_keys: set[str] = set()
+    for entry in entries:
+        if entry.get("is_control"):
+            continue
+        vals = entry.get("values")
+        if isinstance(vals, dict):
+            for k in vals:
+                if k not in seen_keys:
+                    extra_keys.add(str(k))
+    for k in sorted(extra_keys):
+        fields.append({"key": k, "label": k, "type": "text"})
+    return fields
+
+
+def _disambiguate_scenario_categories(
+    sanitized: list[dict[str, Any]],
+    group_fields: list[dict[str, Any]],
+    primary_field: dict[str, Any] | None,
+    dose_field: dict[str, Any] | None,
+) -> None:
+    excluded_keys = {f["key"] for f in (primary_field, dose_field) if f is not None}
+    extra_fields = _build_extra_fields(sanitized, group_fields, excluded_keys)
+
+    def _entry_key(entry: dict[str, Any]) -> tuple[str, str]:
+        return (
+            str(entry.get("treatment") or "").strip(),
+            str(entry.get("dose") or "").strip(),
+        )
+
+    def _apply_treatment(entry: dict[str, Any], next_treatment: str) -> None:
+        dose_text = str(entry.get("dose") or "").strip()
+        entry["treatment"] = next_treatment
+        parts = [p for p in (next_treatment, dose_text) if p]
+        if parts:
+            entry["name"] = " ".join(parts)
+
+    def _disambiguate_bucket(
+        entries: list[dict[str, Any]],
+        allow_numeric_fallback: bool,
+        all_used_keys: set[tuple[str, str]],
+    ) -> None:
+        distinguishing_fields = [
+            field
+            for field in extra_fields
+            if len(
+                {
+                    _format_dynamic_value((e.get("values") or {}).get(field["key"]), field)
+                    for e in entries
+                }
+            )
+            > 1
+        ]
+
+        next_treatments: list[str] = []
+        for entry in entries:
+            values = entry.get("values") or {}
+            next_trt = str(entry.get("treatment") or "").strip()
+            if distinguishing_fields:
+                suffix_parts = [
+                    _format_dynamic_value(values.get(field["key"]), field)
+                    or f"{field['label']}未填"
+                    for field in distinguishing_fields
+                ]
+                next_trt = _append_unique_suffix(next_trt, " · ".join(suffix_parts))
+            next_treatments.append(next_trt)
+
+        if allow_numeric_fallback:
+            bucket_used: set[tuple[str, str]] = set()
+            for pos, entry in enumerate(entries):
+                dose_text = str(entry.get("dose") or "").strip()
+                next_trt = next_treatments[pos]
+                candidate_key = (next_trt, dose_text)
+                collides_in_bucket = candidate_key in bucket_used
+                collides_globally = candidate_key in all_used_keys and candidate_key != _entry_key(entry)
+                if collides_in_bucket or collides_globally:
+                    tag_idx = pos + 1
+                    tagged = f"{next_trt} (#{tag_idx})" if next_trt else f"(#{tag_idx})"
+                    while (tagged, dose_text) in bucket_used or (tagged, dose_text) in all_used_keys:
+                        tag_idx += 1
+                        tagged = f"{next_trt} (#{tag_idx})" if next_trt else f"(#{tag_idx})"
+                    next_trt = tagged
+                bucket_used.add((next_trt, dose_text))
+                all_used_keys.add((next_trt, dose_text))
+                _apply_treatment(entry, next_trt)
+        else:
+            for pos, entry in enumerate(entries):
+                _apply_treatment(entry, next_treatments[pos])
+
+    # Pass 1: Disambiguate rows sharing the same base (treatment, dose) using extra fields.
+    base_buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for entry in sanitized:
+        if entry.get("is_control"):
+            continue
+        base_buckets.setdefault(_entry_key(entry), []).append(entry)
+    for entries in base_buckets.values():
+        if len(entries) > 1:
+            _disambiguate_bucket(entries, False, set())
+
+    # Pass 2: Guarantee global uniqueness (handles second-order collisions and identical rows).
+    global_buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for entry in sanitized:
+        if entry.get("is_control"):
+            continue
+        global_buckets.setdefault(_entry_key(entry), []).append(entry)
+    all_keys = set(global_buckets.keys())
+    for entries in global_buckets.values():
+        if len(entries) > 1:
+            _disambiguate_bucket(entries, True, all_keys)
+
+
 def _normalize_scenario_data(scenario_data: dict[str, Any]) -> dict[str, Any]:
     """正規化情境特徵資料（相容 v1/v2），確保對照組 (CK) 恆為首列且數量嚴格恰為 1。"""
     normalized = dict(scenario_data)
@@ -363,7 +492,9 @@ def _normalize_scenario_data(scenario_data: dict[str, Any]) -> dict[str, Any]:
             derived_name = " ".join(parts) if parts else (explicit_name or f"處理組 {idx + 1}")
 
             entry["name"] = explicit_name or derived_name
-            entry["treatment"] = primary_text or str(item.get("treatment") or "").strip() or entry["name"]
+            has_v2_vals = bool(primary_text or dose_text or values)
+            fallback_trt = "" if (group_fields and has_v2_vals) else str(item.get("treatment") or "").strip()
+            entry["treatment"] = primary_text or fallback_trt or (dose_text if (group_fields and dose_text) else entry["name"])
             entry["dose"] = dose_text if dose_field else ""
         else:
             trt = str(item.get("treatment") or "").strip()
@@ -374,6 +505,9 @@ def _normalize_scenario_data(scenario_data: dict[str, Any]) -> dict[str, Any]:
             entry["dose"] = dose
 
         sanitized.append(entry)
+
+    if has_v2_schema and group_fields:
+        _disambiguate_scenario_categories(sanitized, group_fields, primary_field, dose_field)
 
     normalized["categories"] = sanitized
     return normalized
@@ -637,7 +771,14 @@ class TaskUseCase:
 
         merged_plots = _merge_plot_metrics(parsed_plots, task.plots)
         await self.task_port.update_plots(task_id, merged_plots)
-        return merged_plots
+        persisted_plots = await self.task_port.get_plots(task_id)
+        expected_numbers = {p.plot_number for p in merged_plots}
+        persisted_numbers = {p.plot_number for p in persisted_plots}
+        if len(persisted_plots) != len(merged_plots) or persisted_numbers != expected_numbers:
+            raise RuntimeError(
+                f"小區儲存驗證失敗：預期 {len(merged_plots)} 個小區，資料庫實際為 {len(persisted_plots)} 個"
+            )
+        return persisted_plots
 
     async def update_scenario(
         self,
@@ -651,7 +792,18 @@ class TaskUseCase:
         await self.task_port.get_task(task_id)
         normalized_scenario = _normalize_scenario_data(scenario_data)
         await self.task_port.update_scenario(task_id, normalized_scenario)
-        return normalized_scenario
+        persisted_task = await self.task_port.get_task(task_id)
+        persisted_scenario = persisted_task.scenario or {}
+        expected_cats = normalized_scenario.get("categories")
+        persisted_cats = persisted_scenario.get("categories")
+        if isinstance(expected_cats, list) and (
+            not isinstance(persisted_cats, list) or len(persisted_cats) != len(expected_cats)
+        ):
+            actual_len = len(persisted_cats) if isinstance(persisted_cats, list) else 0
+            raise RuntimeError(
+                f"情境表單儲存驗證失敗：預期 {len(expected_cats)} 個組別，資料庫實際為 {actual_len} 個"
+            )
+        return persisted_scenario
 
     async def get_messages(self, task_id: str, channel: str = "default") -> list[Any]:
         """查詢指定任務之對話歷史列表（確保任務存在）。"""

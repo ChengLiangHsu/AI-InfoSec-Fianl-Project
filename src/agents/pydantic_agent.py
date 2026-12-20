@@ -718,15 +718,23 @@ async def upsert_trial_scenario_form(
 
     normalized = _normalize_scenario_data(raw_scenario)
     await ctx.deps.task_port.update_scenario(pid, normalized)
-    ctx.deps.scenario_events.append(normalized)
+    persisted_task = await ctx.deps.task_port.get_task(pid)
+    persisted_scenario = persisted_task.scenario or {}
+    expected_cats = normalized.get("categories") if isinstance(normalized.get("categories"), list) else []
+    persisted_cats = persisted_scenario.get("categories") if isinstance(persisted_scenario.get("categories"), list) else []
+    if len(persisted_cats) != len(expected_cats):
+        raise RuntimeError(
+            f"情境表單儲存驗證失敗：預期 {len(expected_cats)} 個組別，資料庫實際為 {len(persisted_cats)} 個"
+        )
+    ctx.deps.scenario_events.append(persisted_scenario)
 
     return {
         "status": "saved",
-        "title": normalized.get("title"),
-        "metadata_field_count": len(normalized.get("metadata_fields", [])),
-        "group_field_count": len(normalized.get("group_fields", [])),
-        "category_count": len(normalized.get("categories", [])),
-        "recommended_formulas": normalized.get("recommended_formulas", []),
+        "title": persisted_scenario.get("title"),
+        "metadata_field_count": len(persisted_scenario.get("metadata_fields", [])),
+        "group_field_count": len(persisted_scenario.get("group_fields", [])),
+        "category_count": len(persisted_cats),
+        "recommended_formulas": persisted_scenario.get("recommended_formulas", []),
     }
 
 
