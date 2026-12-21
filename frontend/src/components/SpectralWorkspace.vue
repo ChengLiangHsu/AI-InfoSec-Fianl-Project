@@ -379,7 +379,9 @@ onUnmounted(() => {
       >
         <PatrolPanel v-if="plotsStatistics" v-model:expanded="patrolOpen"
           :task="projectId" :title="projectName || projectId" :batch="plotsStatistics"
-          :formulas="patrolFormulas" @locate="locatePlot" @unsaved="setUnsaved" />
+          :formulas="patrolFormulas" :plots="plots"
+          :orthophoto-url="`/api/task/odm-task-orthophoto/${encodeURIComponent(projectId)}`"
+          @locate="locatePlot" @unsaved="setUnsaved" />
         <Button v-if="patrolOpen" variant="outline" size="sm" @click="patrolOpen = false">
           開啟 AI 光譜分析顧問
         </Button>

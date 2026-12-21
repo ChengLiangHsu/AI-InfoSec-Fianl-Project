@@ -1,19 +1,29 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { ClipboardCopy, ChevronDown, ScanSearch, ArrowRight } from '@lucide/vue'
+import { ClipboardCopy, ChevronDown, ScanSearch, ArrowRight, FileText } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
 import type { ReviewState } from '@/lib/patrol'
+import type { PlotItem } from '@/lib/usePlots'
 import type { PlotsStatisticsBatch } from '@/lib/usePlotsStatistics'
 import { usePatrolReview } from '@/lib/usePatrolReview'
 import PatrolCard from './PatrolCard.vue'
+import PatrolReportDialog from './PatrolReportDialog.vue'
 
-const props = defineProps<{ task: string; title: string; batch: PlotsStatisticsBatch; formulas: string[] }>()
+const props = defineProps<{
+  task: string
+  title: string
+  batch: PlotsStatisticsBatch
+  formulas: string[]
+  plots?: PlotItem[]
+  orthophotoUrl?: string
+}>()
 const emit = defineEmits<{ locate: [number: number]; unsaved: [value: boolean] }>()
 const {
-  items, limits, active, results, errors, pending, visits, busy, text, manualCopy, unsaved,
+  items, limits, active, states, results, errors, pending, visits, busy, text, manualCopy, unsaved,
   stateOf, mark, review, copyVisits,
 } = usePatrolReview(props)
 const expanded = defineModel<boolean>('expanded', { required: true })
+const reportOpen = ref(false)
 const list = ref<HTMLElement>()
 const total = computed(() => items.value.reduce((sum, item) => sum + item.alerts.length, 0))
 const reviewed = computed(() => items.value.length - pending.value.length)
@@ -68,8 +78,12 @@ function updateState(number: number, state: ReviewState) {
           @toggle="active = active === item.number ? undefined : item.number"
           @locate="focusCard(item.number)" @review="review(item)" @mark="updateState(item.number, $event)" />
       </div>
-      <footer class="p-3 border-t shrink-0 space-y-1">
-        <Button class="w-full text-xs" variant="outline" size="sm" :disabled="!visits.length" @click="copyVisits">
+      <footer class="p-3 border-t shrink-0 space-y-1.5">
+        <Button class="w-full text-xs bg-teal-700 text-white hover:bg-teal-800 cursor-pointer" size="sm"
+          :disabled="!items.length" @click="reportOpen = true">
+          <FileText />產生探勘報告（PDF）
+        </Button>
+        <Button class="w-full text-xs cursor-pointer" variant="outline" size="sm" :disabled="!visits.length" @click="copyVisits">
           <ClipboardCopy />{{ visits.length && !unsaved ? '已複製' : '複製現勘清單' }}（{{ visits.length }}）
         </Button>
         <textarea v-if="manualCopy && text" :value="text" readonly aria-label="手動複製現勘清單"
@@ -77,5 +91,19 @@ function updateState(number: number, state: ReviewState) {
         <p class="text-[11px] text-muted-foreground">{{ manualCopy ? '請選取文字手動複製。' : '複查進度僅保留於本次工作區。' }}</p>
       </footer>
     </template>
+    <PatrolReportDialog
+      v-model:open="reportOpen"
+      :task-id="task"
+      :project-title="title"
+      :revision="batch.patrol_revision"
+      :formulas="formulas"
+      :limits="limits"
+      :total-plots="batch.plots.length"
+      :items="items"
+      :states="states"
+      :results="results"
+      :plots="plots"
+      :orthophoto-url="orthophotoUrl"
+    />
   </section>
 </template>

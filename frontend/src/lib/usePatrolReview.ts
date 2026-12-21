@@ -86,7 +86,7 @@ export function usePatrolReview(scope: PatrolScope) {
   watch([() => scope.task, () => scope.batch.patrol_revision, () => scope.formulas.join(',')], reset)
   onScopeDispose(() => controller?.abort())
   return {
-    items, limits, active, results, errors, pending, visits, busy, text, manualCopy, unsaved,
+    items, limits, active, states, results, errors, pending, visits, busy, text, manualCopy, unsaved,
     stateOf, mark, review, copyVisits,
   }
 }

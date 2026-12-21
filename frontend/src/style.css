@@ -122,3 +122,105 @@
     @apply bg-background text-foreground;
   }
 }
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  html:has(.patrol-print-root),
+  body:has(.patrol-print-root) {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    pointer-events: auto !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body:has(.patrol-print-root) #app,
+  body:has(.patrol-print-root) [data-slot="dialog-overlay"],
+  body:has(.patrol-print-root) .no-print,
+  body:has(.patrol-print-root) [data-slot="dialog-close"] {
+    display: none !important;
+  }
+
+  body:has(.patrol-print-root) [role="dialog"],
+  body:has(.patrol-print-root) [data-slot="dialog-content"] {
+    position: static !important;
+    inset: auto !important;
+    top: auto !important;
+    left: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    --tw-translate-x: 0px !important;
+    --tw-translate-y: 0px !important;
+    --tw-translate-z: 0px !important;
+    --tw-scale-x: 1 !important;
+    --tw-scale-y: 1 !important;
+    translate: 0px 0px !important;
+    animation: none !important;
+    transition: none !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body:has(.patrol-print-root) [role="dialog"] > div:not(.no-print),
+  body:has(.patrol-print-root) [data-slot="dialog-content"] > div:not(.no-print) {
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .patrol-print-root {
+    display: block !important;
+    box-sizing: border-box !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .patrol-print-root table {
+    width: 100% !important;
+    table-layout: auto !important;
+  }
+
+  .patrol-print-root .overflow-x-auto,
+  .patrol-print-root .overflow-hidden {
+    overflow: visible !important;
+  }
+
+  .patrol-print-root thead {
+    display: table-header-group;
+  }
+
+  .patrol-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -531,7 +531,7 @@ const analysisIds = computed(() => {
 })
 
 function canLeavePatrol() {
-  return !patrolUnsaved.value || window.confirm('現勘清單尚未複製。離開會清除複查進度，確定離開？')
+  return true
 }
 
 let projectSwitchSeq = 0
@@ -817,10 +817,6 @@ async function handleDeleteProject(id: string) {
 }
 
 function handleBeforeUnload(event: BeforeUnloadEvent) {
-  if (patrolUnsaved.value) {
-    event.preventDefault()
-    event.returnValue = ''
-  }
   if (
     currentStep.value === 2 &&
     (scenarioHasUnsaved.value || scenarioWorkspaceRef.value?.hasUnsavedScenario?.())
