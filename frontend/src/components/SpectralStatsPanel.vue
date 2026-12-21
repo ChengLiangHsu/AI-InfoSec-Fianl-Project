@@ -491,10 +491,12 @@ function formatStdCv(row: AlgorithmStatRow | undefined): string {
 
     <!-- 放大檢視統計圖表與 Fisher's LSD 成對比較彈窗 -->
     <Dialog v-model:open="isChartDialogOpen">
-      <DialogContent class="max-w-4xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>各處理組光譜統計圖表與顯著性檢定</DialogTitle>
-          <DialogDescription>
+      <DialogContent class="w-[96vw] max-w-[96vw] sm:max-w-[min(96vw,1440px)] max-h-[92vh] overflow-y-auto p-6 sm:p-7 gap-5">
+        <DialogHeader class="space-y-1.5 pr-8">
+          <DialogTitle class="text-xl sm:text-2xl font-bold leading-snug">
+            各處理組光譜統計圖表與顯著性檢定
+          </DialogTitle>
+          <DialogDescription class="text-sm sm:text-base leading-relaxed">
             點擊圖上任一小區散點或異常警示可直接連動高亮右側正射／光譜地圖對應小區；系統嚴守雙軌解讀原則，不自動刪除離群數據。
           </DialogDescription>
         </DialogHeader>
