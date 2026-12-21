@@ -182,7 +182,7 @@ def _average_plot_entries(entries: list[dict[str, Any]], algo_ids: list[str]) ->
                 "index_q3": q3,
                 "index_max": max_val,
                 "replicate_count": len(means),
-                "tukey_group": None,
+                "lsd_group": None,
                 "outlier_plot_numbers": [],
                 "valid_pixel_count": valid_pixel_total,
                 "rgb_mean": (
@@ -267,10 +267,62 @@ def _extract_group_algo_samples(
     return samples
 
 
-def _compute_anova_and_tukey(
+def _compute_lsd_pairwise_results(
+    testable: list[dict[str, Any]],
+    arrays: list[np.ndarray],
+    means: list[float],
+    within_vars: list[float],
+    alpha: float,
+    is_anova_sig: bool,
+) -> tuple[list[dict[str, Any]], list[set[int]], float | None]:
+    group_count = len(testable)
+    sample_sizes = [len(arr) for arr in arrays]
+    df_error = sum(sample_sizes) - group_count
+    pooled_ss = sum((size - 1) * var for size, var in zip(sample_sizes, within_vars))
+    mse = pooled_ss / df_error if df_error > 0 else 0.0
+    t_critical = float(scipy_stats.t.ppf(1.0 - alpha / 2.0, df_error)) if df_error > 0 else None
+
+    non_sig_adj: list[set[int]] = [set() for _ in range(group_count)]
+    pairwise: list[dict[str, Any]] = []
+
+    for i in range(group_count):
+        for j in range(i + 1, group_count):
+            mean_diff = means[i] - means[j]
+            se_diff = float(np.sqrt(mse * (1.0 / sample_sizes[i] + 1.0 / sample_sizes[j])))
+            if se_diff <= 1e-15 or t_critical is None or not np.isfinite(t_critical):
+                pair_p = 1.0 if abs(mean_diff) <= 1e-12 else 0.0
+                pair_lsd = 0.0 if se_diff <= 1e-15 else None
+            else:
+                t_stat = abs(mean_diff) / se_diff
+                pair_p = float(2.0 * scipy_stats.t.sf(t_stat, df_error))
+                pair_lsd = t_critical * se_diff
+            if not np.isfinite(pair_p):
+                pair_p = 1.0
+            pair_sig = bool(is_anova_sig and pair_p < alpha)
+            if not pair_sig:
+                non_sig_adj[i].add(j)
+                non_sig_adj[j].add(i)
+            pairwise.append(
+                {
+                    "group_a": testable[i]["key"],
+                    "group_b": testable[j]["key"],
+                    "label_a": testable[i]["label"],
+                    "label_b": testable[j]["label"],
+                    "mean_diff": round(mean_diff, 4),
+                    "lsd_value": round(pair_lsd, 4) if pair_lsd is not None and np.isfinite(pair_lsd) else None,
+                    "p_value": round(pair_p, 4),
+                    "significant": pair_sig,
+                }
+            )
+
+    equal_replicates = len(set(sample_sizes)) == 1
+    common_lsd = pairwise[0]["lsd_value"] if equal_replicates and pairwise else None
+    return pairwise, non_sig_adj, common_lsd
+
+
+def _compute_anova_and_lsd(
     ordered_groups: list[dict[str, Any]], algo_id: str, alpha: float = 0.05
 ) -> dict[str, Any]:
-    """針對指定光譜指標執行單因子 ANOVA 與 Tukey HSD 事後多重比較，並產出顯著性字母標記。"""
     group_samples = _extract_group_algo_samples(ordered_groups, algo_id)
     non_empty = [g for g in group_samples if g["values"]]
     if len(non_empty) < 2:
@@ -282,6 +334,7 @@ def _compute_anova_and_tukey(
             "anova_f": None,
             "anova_p": None,
             "significant": False,
+            "lsd_value": None,
             "group_letters": {},
             "pairwise": [],
         }
@@ -296,17 +349,16 @@ def _compute_anova_and_tukey(
             "anova_f": None,
             "anova_p": None,
             "significant": False,
+            "lsd_value": None,
             "group_letters": {},
             "pairwise": [],
         }
 
-    # 按組均值由高至低排序，使最高均值組對應字母 a
     testable.sort(key=lambda g: float(np.mean(g["values"])), reverse=True)
     arrays = [np.asarray(g["values"], dtype=np.float64) for g in testable]
     means = [float(np.mean(arr)) for arr in arrays]
     within_vars = [float(np.var(arr, ddof=1)) for arr in arrays]
 
-    # 處理組內變異皆為 0 的退化情境
     if all(v <= 1e-18 for v in within_vars):
         if max(means) - min(means) <= 1e-12:
             return {
@@ -317,10 +369,10 @@ def _compute_anova_and_tukey(
                 "anova_f": 0.0,
                 "anova_p": 1.0,
                 "significant": False,
+                "lsd_value": 0.0,
                 "group_letters": {g["key"]: "a" for g in testable},
                 "pairwise": [],
             }
-        # 組內無變異但組間均值不同：依均值相等關係建立鄰接表
         n_groups = len(testable)
         adj: list[set[int]] = [set() for _ in range(n_groups)]
         pairwise_zero: list[dict[str, Any]] = []
@@ -337,6 +389,7 @@ def _compute_anova_and_tukey(
                         "label_a": testable[i]["label"],
                         "label_b": testable[j]["label"],
                         "mean_diff": round(means[i] - means[j], 4),
+                        "lsd_value": 0.0,
                         "p_value": 1.0 if same else 0.0,
                         "significant": not same,
                     }
@@ -350,6 +403,7 @@ def _compute_anova_and_tukey(
             "anova_f": None,
             "anova_p": 0.0,
             "significant": True,
+            "lsd_value": 0.0,
             "group_letters": letters,
             "pairwise": pairwise_zero,
         }
@@ -359,36 +413,14 @@ def _compute_anova_and_tukey(
     anova_p = float(p_val) if np.isfinite(p_val) else None
     is_anova_sig = bool(anova_p is not None and anova_p < alpha)
 
-    tukey_res = scipy_stats.tukey_hsd(*arrays)
-    n_groups = len(testable)
-    non_sig_adj: list[set[int]] = [set() for _ in range(n_groups)]
-    pairwise: list[dict[str, Any]] = []
-
-    for i in range(n_groups):
-        for j in range(i + 1, n_groups):
-            pair_p = float(tukey_res.pvalue[i, j])
-            if not np.isfinite(pair_p):
-                pair_p = 1.0
-            pair_sig = bool(is_anova_sig and pair_p < alpha)
-            if not pair_sig:
-                non_sig_adj[i].add(j)
-                non_sig_adj[j].add(i)
-            pairwise.append(
-                {
-                    "group_a": testable[i]["key"],
-                    "group_b": testable[j]["key"],
-                    "label_a": testable[i]["label"],
-                    "label_b": testable[j]["label"],
-                    "mean_diff": round(means[i] - means[j], 4),
-                    "p_value": round(pair_p, 4),
-                    "significant": pair_sig,
-                }
-            )
+    pairwise, non_sig_adj, common_lsd = _compute_lsd_pairwise_results(
+        testable, arrays, means, within_vars, alpha, is_anova_sig
+    )
 
     if is_anova_sig:
         group_letters = _assign_compact_letters([g["key"] for g in testable], non_sig_adj)
         p_desc = "< 0.001" if (anova_p is not None and anova_p < 0.001) else f"= {anova_p:.4f}"
-        msg = f"單因子 ANOVA 達顯著差異 (F={anova_f}, p {p_desc})，已依 Tukey HSD 標記分群字母"
+        msg = f"單因子 ANOVA 達顯著差異 (F={anova_f}, p {p_desc})，已依 Fisher's LSD 標記分群字母"
     else:
         group_letters = {g["key"]: "a" for g in testable}
         p_desc = f"= {anova_p:.4f}" if anova_p is not None else "無法計算"
@@ -402,6 +434,7 @@ def _compute_anova_and_tukey(
         "anova_f": anova_f,
         "anova_p": round(anova_p, 6) if anova_p is not None else None,
         "significant": is_anova_sig,
+        "lsd_value": common_lsd,
         "group_letters": group_letters,
         "pairwise": pairwise,
     }
@@ -484,7 +517,7 @@ def _detect_group_outliers(
 
 
 def calculate_plots_statistics(path: Path, plots: list[dict[str, Any]]) -> dict[str, Any]:
-    """單次讀取正射圖完成所有小區 RGB 與光譜統計，並計算 CK 基準、處理組彙整、ANOVA/Tukey 檢定與離群小區。"""
+    """單次讀取正射圖完成所有小區 RGB 與光譜統計，並計算 CK 基準、處理組彙整、ANOVA/LSD 檢定與離群小區。"""
     algo_ids = [a["id"] for a in get_algorithm_list()]
     plot_results: list[dict[str, Any]] = []
 
@@ -539,7 +572,7 @@ def calculate_plots_statistics(path: Path, plots: list[dict[str, Any]]) -> dict[
     )
 
     statistical_tests = {
-        aid: _compute_anova_and_tukey(ordered_groups, aid) for aid in algo_ids
+        aid: _compute_anova_and_lsd(ordered_groups, aid) for aid in algo_ids
     }
     outliers = {
         aid: _detect_group_outliers(ordered_groups, aid) for aid in algo_ids
@@ -550,7 +583,7 @@ def calculate_plots_statistics(path: Path, plots: list[dict[str, Any]]) -> dict[
         avg_data = _average_plot_entries(g["entries"], algo_ids)
         for algo_row in avg_data["algorithms"]:
             aid = algo_row["id"]
-            algo_row["tukey_group"] = statistical_tests[aid]["group_letters"].get(g["key"])
+            algo_row["lsd_group"] = statistical_tests[aid]["group_letters"].get(g["key"])
             algo_row["outlier_plot_numbers"] = [
                 o["plot_number"] for o in outliers[aid] if o["group_key"] == g["key"]
             ]

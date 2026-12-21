@@ -245,7 +245,7 @@ function formatStdCv(row: AlgorithmStatRow | undefined): string {
       </div>
 
       <template v-else-if="statistics && statistics.field_summary">
-        <!-- 內嵌處理組統計圖表（長條圖 ±SD / 箱型圖 / Tukey 字母 / 離群小區警示） -->
+        <!-- 內嵌處理組統計圖表（長條圖 ±SD / 箱型圖 / LSD 字母 / 離群小區警示） -->
         <SpectralGroupChart v-if="statistics.treatment_groups.length > 0 && allowedFormulas.length > 0"
           :statistics="statistics" :plots="plots" :allowed-formulas="allowedFormulas" :current-formula="currentFormula"
           :selected-plot-numbers="selectedPlotNumbers" :get-plot-color="getPlotColor"
@@ -321,9 +321,9 @@ function formatStdCv(row: AlgorithmStatRow | undefined): string {
                     :class="{ 'bg-primary/10': currentFormula === fid }">
                     <span class="font-mono font-medium text-muted-foreground inline-flex items-center gap-1">
                       <span>{{ fid }}</span>
-                      <Badge v-if="getAlgoRow(group.algorithms, fid)?.tukey_group" variant="secondary"
-                        class="text-[9px] px-1 py-0 font-mono" title="Tukey HSD 顯著性分群字母（相同字母表示組間無顯著差異）">
-                        {{ getAlgoRow(group.algorithms, fid)?.tukey_group }}
+                      <Badge v-if="getAlgoRow(group.algorithms, fid)?.lsd_group" variant="secondary"
+                        class="text-[9px] px-1 py-0 font-mono" title="Fisher's LSD 顯著性分群字母（相同字母表示組間無顯著差異）">
+                        {{ getAlgoRow(group.algorithms, fid)?.lsd_group }}
                       </Badge>
                       <AlertTriangle v-if="(getAlgoRow(group.algorithms, fid)?.outlier_plot_numbers?.length ?? 0) > 0"
                         class="size-3 text-amber-500"
@@ -489,7 +489,7 @@ function formatStdCv(row: AlgorithmStatRow | undefined): string {
       </template>
     </div>
 
-    <!-- 放大檢視統計圖表與 Tukey HSD 成對比較彈窗 -->
+    <!-- 放大檢視統計圖表與 Fisher's LSD 成對比較彈窗 -->
     <Dialog v-model:open="isChartDialogOpen">
       <DialogContent class="max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>

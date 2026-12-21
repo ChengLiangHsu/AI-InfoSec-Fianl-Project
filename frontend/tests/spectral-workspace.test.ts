@@ -249,7 +249,7 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
     expect(postChatCalls.length).toBe(0)
   })
 
-  it('renders ANOVA banner, Tukey letters, box/bar chart toggle, and syncs map selection on outlier click', async () => {
+  it('renders ANOVA banner, LSD letters, box/bar chart toggle, and syncs map selection on outlier click', async () => {
     const richStats = {
       result: true,
       data: {
@@ -269,7 +269,7 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
                 index_q3: 0.055,
                 index_max: 0.06,
                 replicate_count: 3,
-                tukey_group: 'b',
+                lsd_group: 'b',
                 outlier_plot_numbers: [1],
                 valid_pixel_count: 1000,
                 rgb_mean: [200, 180, 0],
@@ -290,7 +290,7 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
                 index_q3: 0.26,
                 index_max: 0.27,
                 replicate_count: 3,
-                tukey_group: 'a',
+                lsd_group: 'a',
                 outlier_plot_numbers: [],
                 valid_pixel_count: 1200,
                 rgb_mean: [40, 230, 0],
@@ -302,11 +302,12 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
           VARI: {
             formula_id: 'VARI',
             status: 'ok',
-            message: '單因子 ANOVA 達顯著差異 (F=42.5, p < 0.001)，已依 Tukey HSD 標記分群字母',
+            message: "單因子 ANOVA 達顯著差異 (F=42.5, p < 0.001)，已依 Fisher's LSD 標記分群字母",
             alpha: 0.05,
             anova_f: 42.5,
             anova_p: 0.0002,
             significant: true,
+            lsd_value: 0.0321,
             group_letters: { '快得寧::500x': 'a', CK: 'b' },
             pairwise: [
               {
@@ -315,6 +316,7 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
                 label_a: '快得寧 500x',
                 label_b: '對照組 (CK)',
                 mean_diff: 0.2,
+                lsd_value: 0.0321,
                 p_value: 0.0002,
                 significant: true,
               },
@@ -373,8 +375,9 @@ describe('Step 4 SpectralWorkspace three-column layout & linkage', () => {
 
     expect(wrapper.find('[data-testid="spectral-group-chart"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="spectral-anova-banner"]').text()).toContain('ANOVA 顯著')
-    expect(wrapper.find('[data-testid="tukey-letter-快得寧::500x"]').text()).toBe('a')
-    expect(wrapper.find('[data-testid="tukey-letter-CK"]').text()).toBe('b')
+    expect(wrapper.find('[data-testid="spectral-anova-banner"]').text()).toContain('LSD=0.0321')
+    expect(wrapper.find('[data-testid="lsd-letter-快得寧::500x"]').text()).toBe('a')
+    expect(wrapper.find('[data-testid="lsd-letter-CK"]').text()).toBe('b')
 
     // 切換箱型圖模式
     await wrapper.find('[data-testid="chart-mode-box"]').trigger('click')

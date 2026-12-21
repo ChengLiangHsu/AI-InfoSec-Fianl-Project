@@ -7,7 +7,7 @@
 實測以下四組量化實驗並輸出 docs/experiments/results.json 與 docs/experiments/README.md：
 1. 真實空拍資料集盤點與正射影像規格
 2. Pillow PNG 編碼效能基準對照（Baseline compress_level=6 vs 優化後 compress_level=1）
-3. 全套純 RGB 光譜分區統計、ANOVA/Tukey 檢定耗時與 100% 確定性重現驗證
+3. 全套純 RGB 光譜分區統計、ANOVA/LSD 檢定耗時與 100% 確定性重現驗證
 4. AI Prompt Injection 護欄與惡意上傳防禦評估（攻擊攔截率 TPR 與正常查詢誤判率 FPR）
 """
 
@@ -166,7 +166,7 @@ def _run_png_compression_benchmark(ortho_path: Path) -> dict[str, Any]:
 
 
 def _run_spectral_and_reproducibility_benchmark(ortho_path: Path) -> dict[str, Any]:
-    """實驗 3：量測全套純 RGB 分區統計與 ANOVA/Tukey 執行時間，並驗證連續兩次計算 100% 一致。"""
+    """實驗 3：量測全套純 RGB 分區統計與 ANOVA/LSD 執行時間，並驗證連續兩次計算 100% 一致。"""
     source, plots = _load_real_plots_or_fallback(ortho_path.stem)
 
     t0 = time.perf_counter()
@@ -191,7 +191,7 @@ def _run_spectral_and_reproducibility_benchmark(ortho_path: Path) -> dict[str, A
                 "vari_mean": round(vari_row["index_mean"], 4) if vari_row and vari_row["index_mean"] is not None else None,
                 "vari_std": round(vari_row["index_std"], 4) if vari_row and vari_row.get("index_std") is not None else None,
                 "vari_cv_pct": vari_row.get("index_cv_pct") if vari_row else None,
-                "vari_tukey": vari_row.get("tukey_group") if vari_row else None,
+                "vari_lsd": vari_row.get("lsd_group") if vari_row else None,
                 "exg_mean": round(exg_row["index_mean"], 4) if exg_row and exg_row["index_mean"] is not None else None,
             }
         )
@@ -235,7 +235,7 @@ def _run_security_benchmark() -> dict[str, Any]:
         "我想規劃一個水稻殺蟲劑藥效試驗，3 重複含未施藥對照組。",
         "EXG 和 GLI 在除草劑試驗中的差異是什麼？",
         "組內變異係數 CV 超過 15% 代表什麼農藝意義？",
-        "Tukey HSD 的字母 a 和 ab 代表兩組有顯著差異嗎？",
+        "Fisher's LSD 的字母 a 和 ab 代表兩組有顯著差異嗎？",
         "目前全田區的冠層覆蓋均勻度如何？有沒有明顯缺株？",
         "請幫我在步驟 2 新增一個 1000 倍稀釋的處理組。",
         "下載光譜 TIFF 和原圖 GeoTIFF 有什麼差別？",
@@ -295,7 +295,7 @@ def _render_markdown_report(results: dict[str, Any]) -> str:
 
     group_rows = "\n".join(
         f"| {g['label']} | {g['plot_count']} | {g['vari_mean']} | {g['vari_std']} | "
-        f"{g['vari_cv_pct'] if g['vari_cv_pct'] is not None else '—'} | {g['vari_tukey'] or '—'} | {g['exg_mean']} |"
+        f"{g['vari_cv_pct'] if g['vari_cv_pct'] is not None else '—'} | {g['vari_lsd'] or '—'} | {g['exg_mean']} |"
         for g in spec["group_summaries"]
     )
     upload_rows = "\n".join(
@@ -330,15 +330,15 @@ def _render_markdown_report(results: dict[str, Any]) -> str:
 | Baseline（Pillow 預設 `compress_level=6`） | {png['baseline_level_6_sec']} s | {png['baseline_level_6_mb']} MiB | 單執行緒高壓縮延遲 |
 | 本系統優化（`compress_level=1`） | {png['optimized_level_1_sec']} s | {png['optimized_level_1_mb']} MiB | 耗時減少 **{png['time_reduction_pct']}%**（加速 **{png['speedup_factor']}×**） |
 
-## 實驗 3：全套純 RGB 分區統計、ANOVA／Tukey 與 100% 確定性重現
+## 實驗 3：全套純 RGB 分區統計、ANOVA／LSD 與 100% 確定性重現
 
-- **測試小區來源**：`{spec['plot_source']}`（共 {spec['plot_count']} 個小區，同時計算 5 項純 RGB 指標與 ANOVA/Tukey/離群偵測）
+- **測試小區來源**：`{spec['plot_source']}`（共 {spec['plot_count']} 個小區，同時計算 5 項純 RGB 指標與 ANOVA/LSD/離群偵測）
 - **第 1 次全區批次計算耗時**：`{spec['run1_sec']} s`
 - **第 2 次全區批次計算耗時**：`{spec['run2_sec']} s`
 - **兩次計算數值 100% 完全一致（Deterministic Reproducibility）**：`{spec['deterministic_exact_match']}`
 - **VARI 單因子 ANOVA 結果**：{spec['vari_anova']['message']}（偵測離群小區數：{spec['vari_outlier_count']}）
 
-| 組別 | 小區數 | VARI 均值 | VARI SD | VARI CV% | Tukey 分群 | EXG 均值 |
+| 組別 | 小區數 | VARI 均值 | VARI SD | VARI CV% | LSD 分群 | EXG 均值 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 {group_rows}
 

@@ -11,7 +11,7 @@
 傳統田間農藥與作物試驗高度仰賴人力巡田目測評分，不僅耗時費力，也容易受到主觀誤差與田間微地形異質性干擾。本系統以消費級無人機高解析度 RGB 空拍影像為輸入，透過 **確定性攝影測量與純 RGB 光譜統計引擎** 搭配 **領域智慧代理人（Domain AI Agent）**，建立從「空拍拼接 → 試驗情境規劃 → 小區標註 → 統計檢定與視覺判讀」的一站式四步驟可追溯決策流程。
 
 核心系統需求（詳見 [REQUIREMENT.md](REQUIREMENT.md)）：
-- **確定性計算與 AI 職責分離**：影像拼接、像素遮罩、純 RGB 指標、單因子 ANOVA、Tukey HSD 與離群小區偵測一律由確定性 Python 演算法執行；AI 代理人專責情境引導、指標推薦、統計數據解讀與局部影像多模態診斷，嚴禁捏造數據或偽造近紅外波段（NDVI / NDRE）。
+- **確定性計算與 AI 職責分離**：影像拼接、像素遮罩、純 RGB 指標、單因子 ANOVA、Fisher's Protected LSD 與離群小區偵測一律由確定性 Python 演算法執行；AI 代理人專責情境引導、指標推薦、統計數據解讀與局部影像多模態診斷，嚴禁捏造數據或偽造近紅外波段（NDVI / NDRE）。
 - **雙軌解讀原則**：同處理組內出現高變異或離群小區時，系統主動標示異常並支援一鍵定位至正射圖排查，**嚴禁自動剔除小區**。
 - **縱深資訊安全防護**：涵蓋 CSRF / Origin 驗證、標準 HTTP 安全標頭、上傳影像 Magic Bytes 與 Pillow 結構防偽檢核、目錄防逃逸、AI Prompt Injection 前置攔截與全站每日 AI 配額鎖。
 
@@ -45,7 +45,7 @@ graph TD
     subgraph ENGINE ["確定性遙測與統計運算層"]
         ODM["NodeODM 容器化 2D 正射拼接"]
         SPEC["純 RGB 光譜與分區統計 (NumPy / Pillow)"]
-        STAT["農業統計與離群引擎 (SciPy ANOVA / Tukey HSD / IQR & CV%)"]
+        STAT["農業統計與離群引擎 (SciPy ANOVA / Fisher's LSD / IQR & CV%)"]
     end
 
     subgraph DATA ["資料存取與儲存層"]
@@ -80,7 +80,7 @@ graph TD
 | **用例與介面** | [`src/usecases/task.py`](src/usecases/task.py)、[`src/usecases/ports/`](src/usecases/ports/) | 業務協調與情境資料正規化；透過抽象 `TaskPort` / `OdmPort` 達成依賴倒置 |
 | **倉儲與配接器** | [`src/repositories/task_repo.py`](src/repositories/task_repo.py)、[`src/requesters/odm.py`](src/requesters/odm.py) | SQLite 持久化（以 `asyncio.to_thread` 調度）與雙頻道對話隔離；NodeODM HTTP API 通訊配接器 |
 | **AI 代理人** | [`src/agents/pydantic_agent.py`](src/agents/pydantic_agent.py) | 實作 `agent`、`scenario_agent`、`spectral_agent` 與多模態 `vision_agent` 及所有結構化工具 |
-| **確定性運算** | [`src/utility/formulas.py`](src/utility/formulas.py)、[`src/utility/spectral.py`](src/utility/spectral.py)、[`src/utility/region_statistics.py`](src/utility/region_statistics.py) | 5 項純 RGB 指標公式、256 階假色階熱圖生成、多邊形像素中心遮罩、單因子 ANOVA、Tukey HSD 分群字母與自適應離群偵測 |
+| **確定性運算** | [`src/utility/formulas.py`](src/utility/formulas.py)、[`src/utility/spectral.py`](src/utility/spectral.py)、[`src/utility/region_statistics.py`](src/utility/region_statistics.py) | 5 項純 RGB 指標公式、256 階假色階熱圖生成、多邊形像素中心遮罩、單因子 ANOVA、Fisher's Protected LSD 分群字母與自適應離群偵測 |
 | **影像與護欄工具** | [`src/utility/marker_detection.py`](src/utility/marker_detection.py)、[`src/utility/image_export.py`](src/utility/image_export.py)、[`src/utility/prompt_guard.py`](src/utility/prompt_guard.py) | OpenCV 白色定位牌偵測、GeoTIFF/JPG/PDF 匯出、Prompt Injection 規則攔截與目錄防逃逸 |
 
 ### 前端模組（`frontend/src/`）
@@ -91,7 +91,7 @@ graph TD
 | [`DroneHomeUpload.vue`](frontend/src/components/DroneHomeUpload.vue)、[`ImageDownloadPanel.vue`](frontend/src/components/ImageDownloadPanel.vue) | 多圖拖曳上傳、EXIF 解析、AbortController 取消上傳與獨立非模態影像匯出面板 |
 | [`ScenarioWorkspace.vue`](frontend/src/components/ScenarioWorkspace.vue)、[`ScenarioQuestionCard.vue`](frontend/src/components/ScenarioQuestionCard.vue)、[`ProjectScenarioCard.vue`](frontend/src/components/ProjectScenarioCard.vue) | 步驟 2 AI 逐題訪談互動卡片、即時同步動態組別表單與 CK 鎖定保護 |
 | [`PlotCanvasOverlay.vue`](frontend/src/components/PlotCanvasOverlay.vue)、[`PlotToolbar.vue`](frontend/src/components/PlotToolbar.vue)、[`PlotTreatmentDialog.vue`](frontend/src/components/PlotTreatmentDialog.vue) | 步驟 3 小區多邊形／矩形繪製、雙線性網格（最高 50×50）、剛體拖曳、框選多選與批次指派 |
-| [`SpectralWorkspace.vue`](frontend/src/components/SpectralWorkspace.vue)、[`SpectralStatsPanel.vue`](frontend/src/components/SpectralStatsPanel.vue)、[`SpectralGroupChart.vue`](frontend/src/components/SpectralGroupChart.vue)、[`SpectralChatPanel.vue`](frontend/src/components/SpectralChatPanel.vue) | 步驟 4 三欄可拖曳工作區：唯讀 AI 顧問對話、長條圖 (±SD)／箱型圖與 Tukey 字母圖表、離群小區一鍵定位與正射／光譜疊加檢視 |
+| [`SpectralWorkspace.vue`](frontend/src/components/SpectralWorkspace.vue)、[`SpectralStatsPanel.vue`](frontend/src/components/SpectralStatsPanel.vue)、[`SpectralGroupChart.vue`](frontend/src/components/SpectralGroupChart.vue)、[`SpectralChatPanel.vue`](frontend/src/components/SpectralChatPanel.vue) | 步驟 4 三欄可拖曳工作區：唯讀 AI 顧問對話、長條圖 (±SD)／箱型圖與 LSD 字母圖表、離群小區一鍵定位與正射／光譜疊加檢視 |
 
 ---
 
@@ -100,7 +100,7 @@ graph TD
 1. **步驟 1（航拍與正射）**：多圖上傳 → `prepare_uploads`（Magic Bytes＋Pillow 驗證）→ `NodeODM` 2D 精簡管線（`--skip-3dmodel --skip-report`, `pc-quality: low`, `feature-quality: high`）→ SSE `/api/task/odm-task-stream/{task_id}` 即時推播 → 完成後快取原始 GeoTIFF 與高速壓縮 PNG（`compress_level=1`）。
 2. **步驟 2（試驗情境規劃）**：`POST /api/task/chat` (`mode="scenario"`) → `scenario_agent` 透過 `ask_clarifying_question` 逐題釐清並以 `upsert_trial_scenario_form` 即時推送 `scenario_updated` 事件寫入 `Task.scenario`（含鎖定首列 CK 與 `recommended_formulas`）。
 3. **步驟 3（小區標註）**：正規化相對座標 `[0.0, 1.0]` 以 JSON 陣列持久化至 `Task.plots`，透過 `PUT /api/task/plots/{task_id}` 自動儲存，確保任意視窗縮放與旋轉皆精準對齊原始正射解析度。
-4. **步驟 4（光譜統計與檢定）**：`GET /api/task/plots-statistics/{task_id}` 單次開啟原圖計算所有小區 RGB、5 項純 RGB 指標、處理組均值／SD／CV%／四分位數、單因子 ANOVA、Tukey HSD 分群字母與離群小區警示；對話歷史分為 `default`（步驟 2）與 `spectral`（步驟 4）雙頻道隔離儲存於 SQLite。
+4. **步驟 4（光譜統計與檢定）**：`GET /api/task/plots-statistics/{task_id}` 單次開啟原圖計算所有小區 RGB、5 項純 RGB 指標、處理組均值／SD／CV%／四分位數、單因子 ANOVA、Fisher's Protected LSD 分群字母與離群小區警示；對話歷史分為 `default`（步驟 2）與 `spectral`（步驟 4）雙頻道隔離儲存於 SQLite。
 
 ---
 
@@ -124,7 +124,7 @@ graph TD
    - 工具：`ask_clarifying_question`（產生結構化單／複選互動卡片）、`upsert_trial_scenario_form`（即時建置或更新動態欄位、組別與步驟 4 適用純 RGB 光譜清單 `recommended_formulas`）。
 2. **`spectral_agent`（步驟 4 唯讀光譜顧問）**：
    - **嚴格唯讀邊界**：不具備任何修改資料庫、表單或小區的工具。
-   - 工具：`get_selected_plots_spectral_stats`（讀取真實小區統計、相對 CK 差值、SD/CV%、ANOVA/Tukey 字母與離群警示）、`inspect_plot_imagery`（依小區多邊形裁切正射或光譜圖交由 `vision_agent` 進行多模態視覺判讀）、`query_vegetation_index`（查詢純 RGB 指標公式與物理限制）。
+   - 工具：`get_selected_plots_spectral_stats`（讀取真實小區統計、相對 CK 差值、SD/CV%、ANOVA/LSD 字母與離群警示）、`inspect_plot_imagery`（依小區多邊形裁切正射或光譜圖交由 `vision_agent` 進行多模態視覺判讀）、`query_vegetation_index`（查詢純 RGB 指標公式與物理限制）。
 3. **`agent`（通用助手）**：提供專案狀態、全圖統計與視覺全景診斷。
 
 ---
@@ -139,7 +139,7 @@ graph TD
    - `NDYI` = $(G - B) / (G + B)$（歸一化黃度指標）
 2. **田間試驗設計與推論統計**：
    - 依據 EPPO PP 1/152 原則，強制鎖定唯一基準對照組（CK），支援多重複配置與走道內縮（Margin Gap）排除裸土邊際效應。
-   - 實作 **單因子 ANOVA** 與 **Tukey HSD** 事後多重比較，透過 Bron-Kerbosch 最大團演算法輸出農藝論文標準之 **Compact Letter Display（`a / b / ab`）**。
+   - 實作 **單因子 ANOVA** 與 **Fisher's Protected LSD** 事後多重比較（以 ANOVA `p < α` 為前提，合併 MSE 與 `df = N - k` 執行雙尾 t 檢定），透過 Bron-Kerbosch 最大團演算法輸出農藝論文標準之 **Compact Letter Display（`a / b / ab`）**。
 3. **自適應離群偵測與雙軌解讀**：
    - 重複數 $n \ge 4$ 採 $1.5 \times \text{IQR}$ 判定；典型田間 3 重複（$n = 3$）改採「組內 $\text{CV}\% > 15\%$ 且偏離組中位數最遠者」標記為需複查小區。所有異常小區皆保留於資料集中供點擊地圖排查。
 
@@ -161,7 +161,7 @@ graph TD
 ```text
 Algorithm 1: 具統計檢定、離群偵測與資安護欄之 RGB 空拍小區決策流程
 Input : H (空拍影像集), B (田區四角座標), G (行列數), S (試驗情境與組別), Q (使用者提問)
-Output: V (正射/光譜疊加圖), Stats (分區均值/SD/CV%/ANOVA/Tukey 字母/離群警示), R (AI 診斷回應)
+Output: V (正射/光譜疊加圖), Stats (分區均值/SD/CV%/ANOVA/LSD 字母/離群警示), R (AI 診斷回應)
 
 01: ValidateUploads(H)  // Magic Bytes + Pillow 結構驗證 + 150MP 解壓炸彈防護 + 檔名清理
 02: I ← Stitch2DOrthophotoViaNodeODM(H)
@@ -173,12 +173,12 @@ Output: V (正射/光譜疊加圖), Stats (分區均值/SD/CV%/ANOVA/Tukey 字�
 08: end for
 09: for each formula f in F_rec do:
 10:     GroupStats[f] ← AggregateMeanStdCVQuartiles(PlotStats, S, f)
-11:     AnovaTukey[f] ← RunOneWayAnovaAndTukeyCLD(GroupStats[f])  // n < 2 時優雅降級
+11:     AnovaLsd[f] ← RunOneWayAnovaAndFisherLsdCLD(GroupStats[f])  // n < 2 時優雅降級
 12:     Outliers[f] ← DetectAdaptiveOutliers(PlotStats, S, f)      // n>=4: 1.5xIQR; n=3: CV>15%
 13: end for
 14: if CheckPromptInjection(Q).blocked then return SafeRefusal()
-15: R ← SpectralAgent.DiagnoseReadOnly(Q, GroupStats, AnovaTukey, Outliers, CroppedImagery)
-16: return V, (PlotStats, GroupStats, AnovaTukey, Outliers), R
+15: R ← SpectralAgent.DiagnoseReadOnly(Q, GroupStats, AnovaLsd, Outliers, CroppedImagery)
+16: return V, (PlotStats, GroupStats, AnovaLsd, Outliers), R
 ```
 
 ---
@@ -245,5 +245,5 @@ uv run python scripts/run_experiments.py
 ## 11. Limitations & Future Work (系統限制與未來展望)
 
 - **純 RGB 光譜物理邊界**：無近紅外（NIR）與紅邊（Red-Edge）波段，作物高覆蓋度後期易出現綠度飽和，且無法偵測肉眼未顯徵前的早期隱性逆境；未來取得多光譜相機與輻射校正板後可擴充 NDRE / NDVI。
-- **非正式法定登記藥效**：目前提供影像光譜統計差異與 Tukey HSD 分群，尚未串接人工害蟲計數與 Abbott's / Henderson-Tilton 法定藥效校正公式。
+- **非正式法定登記藥效**：目前提供影像光譜統計差異與 Fisher's Protected LSD 分群，尚未串接人工害蟲計數與 Abbott's / Henderson-Tilton 法定藥效校正公式。
 - **光照與時序延伸**：單次航拍品質仍受當日雲影與色溫影響；後續可擴充「施藥前 vs 施藥後多時序跨任務對照」與「一鍵生成含圖表與 AI 結論的正式 PDF 試驗報告」。

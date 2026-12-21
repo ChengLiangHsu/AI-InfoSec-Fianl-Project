@@ -115,7 +115,7 @@ interface ChartGroupBar {
   median: number | null
   q3: number | null
   max: number | null
-  tukeyLetter: string | null
+  lsdLetter: string | null
   points: ChartPoint[]
 }
 
@@ -161,8 +161,8 @@ const chartGroups = computed<ChartGroupBar[]>(() => {
       }
     })
 
-    const tukeyLetter =
-      algo?.tukey_group ?? currentTest.value?.group_letters?.[group.key] ?? null
+    const lsdLetter =
+      algo?.lsd_group ?? currentTest.value?.group_letters?.[group.key] ?? null
 
     return {
       key: group.key,
@@ -180,7 +180,7 @@ const chartGroups = computed<ChartGroupBar[]>(() => {
       median: algo?.index_median ?? null,
       q3: algo?.index_q3 ?? null,
       max: algo?.index_max ?? (rawPoints.length > 0 ? Math.max(...rawPoints.map((p) => p.value)) : null),
-      tukeyLetter,
+      lsdLetter,
       points,
     }
   })
@@ -224,7 +224,7 @@ const yDomain = computed<[number, number]>(() => {
     hi += 0.1
   }
   const span = hi - lo
-  // 上方多留空間擺放 Tukey HSD 顯著性字母
+  // 上方多留空間擺放 Fisher's LSD 顯著性字母
   return [lo - span * 0.08, hi + span * 0.22]
 })
 
@@ -371,7 +371,7 @@ function formatNum(val: number | null | undefined, digits = 3): string {
           size="sm"
           data-testid="chart-expand-button"
           class="h-6 w-6 p-0 text-muted-foreground hover:text-foreground cursor-pointer"
-          title="放大檢視完整統計圖表與 Tukey 成對比較表"
+          title="放大檢視完整統計圖表與 LSD 成對比較表"
           aria-label="放大檢視統計圖表"
           @click="emit('open-expand')"
         >
@@ -380,7 +380,7 @@ function formatNum(val: number | null | undefined, digits = 3): string {
       </div>
     </div>
 
-    <!-- 單因子 ANOVA / Tukey HSD 檢定摘要橫幅 -->
+    <!-- 單因子 ANOVA / Fisher's LSD 檢定摘要橫幅 -->
     <div
       v-if="currentTest"
       data-testid="spectral-anova-banner"
@@ -404,7 +404,7 @@ function formatNum(val: number | null | undefined, digits = 3): string {
         </Badge>
         <span class="truncate" :title="currentTest.message">
           <template v-if="currentTest.status === 'ok'">
-            F={{ currentTest.anova_f ?? '—' }}, p {{ formatPValue(currentTest.anova_p) }} · 相同字母無顯著差異
+            F={{ currentTest.anova_f ?? '—' }}, p {{ formatPValue(currentTest.anova_p) }}<template v-if="currentTest.lsd_value !== null && currentTest.lsd_value !== undefined"> · LSD={{ currentTest.lsd_value.toFixed(4) }}</template> · 相同字母無顯著差異
           </template>
           <template v-else>
             {{ currentTest.message }}
@@ -573,16 +573,15 @@ function formatNum(val: number | null | undefined, digits = 3): string {
             />
           </template>
 
-          <!-- Tukey HSD 顯著性字母（a / b / ab） -->
           <text
-            v-if="group.tukeyLetter"
-            :data-testid="`tukey-letter-${group.key}`"
+            v-if="group.lsdLetter"
+            :data-testid="`lsd-letter-${group.key}`"
             :x="groupCenterX(gIdx)"
             :y="groupTopAnchorY(group)"
             text-anchor="middle"
             class="fill-foreground text-[11px] font-mono font-bold"
           >
-            {{ group.tukeyLetter }}
+            {{ group.lsdLetter }}
           </text>
 
           <!-- 個別小區可點擊散點（離群點以琥珀／紅圈醒目標示） -->
@@ -674,14 +673,13 @@ function formatNum(val: number | null | undefined, digits = 3): string {
       </div>
     </div>
 
-    <!-- 放大模式專屬：Tukey HSD 成對比較明細表 -->
     <div
       v-if="expanded && currentTest && currentTest.pairwise.length > 0"
-      data-testid="spectral-tukey-pairwise-table"
+      data-testid="spectral-lsd-pairwise-table"
       class="space-y-1.5 pt-1"
     >
       <h4 class="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
-        Tukey HSD 組間成對比較（α = {{ currentTest.alpha }}）
+        Fisher's LSD 組間成對比較（α = {{ currentTest.alpha }}<template v-if="currentTest.lsd_value !== null && currentTest.lsd_value !== undefined"> · LSD = {{ currentTest.lsd_value.toFixed(4) }}</template>）
       </h4>
       <div class="overflow-x-auto rounded-lg border border-border/60">
         <table class="w-full text-left text-[11px] tabular-nums">

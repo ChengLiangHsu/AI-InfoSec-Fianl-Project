@@ -12,7 +12,7 @@ export interface AlgorithmStatRow {
   index_q3?: number | null
   index_max?: number | null
   replicate_count?: number
-  tukey_group?: string | null
+  lsd_group?: string | null
   outlier_plot_numbers?: number[]
   valid_pixel_count: number
   rgb_mean: MeanRgb
@@ -24,6 +24,7 @@ export interface PairwiseComparison {
   label_a: string
   label_b: string
   mean_diff: number
+  lsd_value?: number | null
   p_value: number
   significant: boolean
 }
@@ -36,6 +37,7 @@ export interface StatisticalTestResult {
   anova_f: number | null
   anova_p: number | null
   significant: boolean
+  lsd_value?: number | null
   group_letters: Record<string, string>
   pairwise: PairwiseComparison[]
 }

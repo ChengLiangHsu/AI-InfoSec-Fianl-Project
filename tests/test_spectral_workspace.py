@@ -316,8 +316,8 @@ def _strip_plot(
     }
 
 
-def test_anova_tukey_cld_and_descriptive_stats(tmp_path: Path) -> None:
-    """驗證單因子 ANOVA、Tukey HSD 顯著性字母（a/b）與描述統計（SD/CV%/四分位數）。"""
+def test_anova_lsd_cld_and_descriptive_stats(tmp_path: Path) -> None:
+    """驗證單因子 ANOVA、Fisher's Protected LSD 顯著性字母（a/b/c）與描述統計（SD/CV%/四分位數）。"""
     # 3 組 × 3 重複：CK（偏紅褐低活力）、藥劑 A（高綠度）、藥劑 B（中綠度）
     colors = [
         # CK 3 重複
@@ -353,13 +353,15 @@ def test_anova_tukey_cld_and_descriptive_stats(tmp_path: Path) -> None:
     assert vari_test["status"] == "ok"
     assert vari_test["significant"] is True
     assert vari_test["anova_p"] is not None and vari_test["anova_p"] < 0.05
+    assert vari_test["lsd_value"] is not None and vari_test["lsd_value"] > 0
     assert vari_test["group_letters"]["藥劑A::500x"] == "a"
     assert vari_test["group_letters"]["藥劑B::1000x"] == "b"
     assert vari_test["group_letters"]["CK"] == "c"
+    assert all(pair["lsd_value"] == vari_test["lsd_value"] for pair in vari_test["pairwise"])
 
     group_a = next(g for g in result["treatment_groups"] if g["key"] == "藥劑A::500x")
     vari_row = next(a for a in group_a["algorithms"] if a["id"] == "VARI")
-    assert vari_row["tukey_group"] == "a"
+    assert vari_row["lsd_group"] == "a"
     assert vari_row["index_std"] is not None and vari_row["index_std"] > 0
     assert vari_row["index_cv_pct"] is not None
     assert vari_row["index_q1"] is not None and vari_row["index_median"] is not None
