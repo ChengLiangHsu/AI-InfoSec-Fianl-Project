@@ -11,7 +11,7 @@
 
 ## AI 主動巡田
 
-[期末簡報](docs/AgriVision-Patrol.pptx) · [中文示範影片](docs/AgriVision-Patrol.mp4) · [實測與限制](docs/experiments/patrol.md) · [巡田設計](DESIGN.md#patrol)
+[期末簡報](docs/proposal/田間無人機影像智慧決策系統_期末報告_ver6.pptx) · [中文示範影片](docs/proposal/田間無人機影像智慧決策系統_操作示範_ver5.mp4) · [實測與限制](docs/experiments/patrol.md) · [巡田設計](DESIGN.md#patrol)
 
 步驟 3 點選「下一步：光譜分析」，核對試驗情境指定的指標，再按「確認指標並分析」。步驟 4 中欄會把同一小區的警示合併，點選「開始複查」即可定位 RGB 原圖。排序依警示項數，不能用來判定病害嚴重度。
 
